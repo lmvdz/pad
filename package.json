@@ -1,0 +1,41 @@
+{
+  "name": "price-anomaly-bot",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start:influx": "influxdb3 serve --object-store memory --node-id=node0 --http-bind=0.0.0.0:8181 > /dev/null 2>&1 &",
+    "create-influx-token": "influxdb3 create token --admin",
+    "dev": "tsx src/index.ts",
+    "ingestion": "tsx src/run-ingestion.ts",
+    "analytics": "tsx src/run-analytics.ts",
+    "test:anomaly": "tsx src/tests/anomalyDetector.test.ts",
+    "test:integration": "tsx src/tests/integration.test.ts",
+    "test:config": "tsx src/tests/config.test.ts",
+    "test:performance": "tsx src/tests/performance.test.ts",
+    "test:spike": "tsx src/tests/spikeDetector.test.ts",
+    "test:ingestion": "tsx src/tests/ingestion.test.ts",
+    "test:worker": "tsx src/tests/worker.test.ts",
+    "test:all": "tsx src/tests/anomalyDetector.test.ts && tsx src/tests/integration.test.ts && tsx src/tests/config.test.ts && tsx src/tests/performance.test.ts && tsx src/tests/spikeDetector.test.ts && tsx src/tests/ingestion.test.ts && tsx src/tests/worker.test.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "packageManager": "pnpm@10.14.0",
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^24.3.0",
+    "@types/ws": "^8.18.1",
+    "jest": "^30.1.1",
+    "jest-resolve": "^30.1.0",
+    "ts-jest": "^29.4.1",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "ws": "^8.18.3"
+  },
+  "dependencies": {
+    "@influxdata/influxdb3-client": "^1.3.0",
+    "dotenv": "^17.2.1"
+  }
+}
