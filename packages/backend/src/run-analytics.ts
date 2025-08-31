@@ -3,6 +3,8 @@ import { InfluxDBClient } from '@influxdata/influxdb3-client';
 import { getAnomalyConfig } from '@/config/anomalyConfig';
 import { AnomalyService } from '@/services/anomalyService';
 import { ProcessedMarkPriceData } from '@/types';
+import { startAlertWSServer } from '@/realtime/wsServer';
+import { startNatsPublisher } from '@/realtime/natsBridge';
 
 // Load env: base .env, then optional mode overlay via --mode
 const argv = process.argv.slice(2);
@@ -18,15 +20,16 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 // Load base .env if present
-config();
+config({ path: '.env.example'});
+config({ path: '.env', override: true });
 // Overlay with <mode>.env if provided
 if (MODE) {
-  const res = config({ path: `${MODE}.env`, override: true });
+  const res = config({ path: `.env.${MODE}`, override: true });
   if (res.error) {
-    console.error(`--mode specified as "${MODE}" but file "${MODE}.env" could not be loaded: ${res.error.message}`);
+    console.error(`--mode specified as "${MODE}" but file ".env.${MODE}" could not be loaded: ${res.error.message}`);
     process.exit(1);
   } else {
-    console.log(`Using mode "${MODE}" from ${MODE}.env`);
+    console.log(`Using mode "${MODE}" from .env.${MODE}`);
   }
 }
 
@@ -62,6 +65,16 @@ const AGG_PRINT_ENABLED = (process.env.ANALYTICS_AGG_PRINT_ENABLED || '0') === '
 const client = new InfluxDBClient({ host: url, token, database });
 const anomalyConfig = getAnomalyConfig();
 const anomalyService = new AnomalyService(client, anomalyConfig);
+
+// Optionally start the alert WebSocket server (default on)
+if ((process.env.UWS_ENABLED || '1') === '1') {
+  startAlertWSServer();
+}
+
+// Optionally bridge alerts to NATS Core for decoupled consumers
+if ((process.env.NATS_PUBLISH_ENABLED || '1') === '1') {
+  startNatsPublisher();
+}
 
 console.log('🚀 Starting analytics-only process (polling Influx)');
 console.log('🔧 Config:', JSON.stringify({

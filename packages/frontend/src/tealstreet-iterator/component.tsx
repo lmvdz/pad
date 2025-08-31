@@ -1,0 +1,653 @@
+// @ts-nocheck: TS2686
+const { antd, icons, toast, utils } = api;
+const { dayjs } = utils;
+
+const wssRegex = /^wss?:\/\//;
+
+const headerStyle: React.CSSProperties = {
+  textAlign: 'center',
+  display: 'flex',
+  alignItems: 'center',
+  color: '#fff',
+  paddingInline: 48,
+  lineHeight: 0,
+  height: 30,
+  backgroundColor: '#0000'
+};
+
+const contentStyle: React.CSSProperties = {
+  textAlign: 'center',
+  minHeight: 120,
+  lineHeight: '120px',
+  color: '#fff',
+  margin: '0.5em auto',
+  backgroundColor: '#0000'
+};
+
+const layoutStyle: React.CSSProperties = {
+  padding: '1em',
+  borderRadius: 8,
+  width: 'calc(100%)',
+  maxWidth: 'calc(100%)',
+  color: "#fff",
+  backgroundColor: '#0000'
+};
+
+const scheme = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss' : 'ws';
+
+type Alert = {
+  id: string;
+  symbol: string;
+  severity: string;
+  top_method: string;
+  message: string;
+  current_price: number;
+  baseline_value: number;
+  top_score: number;
+  top_threshold: number;
+  result_count: number;
+  time: string;
+  timestamp: string | number;
+};
+
+type NormalizedAlert = Alert & {
+  _timeMs: number;
+}
+
+function normalizeAlert(a: Alert): NormalizedAlert {
+  const timeMs = a.time ? Number(a.time) : (a.timestamp ? new Date(a.timestamp).getTime() : 0);
+  return { ...a, _timeMs: timeMs };
+};
+
+function oldestMs(list: any[]) { return list.length ? (list.at(-1)?._timeMs ?? 0) : 0 };
+
+const METHOD_OPTIONS = ['PERCENTAGE_CHANGE', 'Z_SCORE', 'MOVING_AVERAGE_DEVIATION', 'SHORT_HORIZON_SPIKE'] as const satisfies ReadonlyArray<string>;
+type MethodOption = (typeof METHOD_OPTIONS)[number];
+
+const SEVERITY_OPTIONS = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const satisfies ReadonlyArray<string>;
+type SeverityOption = (typeof SEVERITY_OPTIONS)[number];
+
+function severityColor(sev: SeverityOption) {
+  switch (sev) {
+    case 'LOW': return 'gold';
+    case 'MEDIUM': return 'orange';
+    case 'HIGH': return 'red';
+    case 'CRITICAL': return 'magenta';
+    default: return 'default';
+  }
+};
+
+function getTopMethodRaw(a: any) {
+  return a.top_method || a.detectionResults?.[0]?.method || '';
+};
+
+function methodLabelFromRaw(raw: string) {
+  if (!raw) return '';
+  return raw.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (l: string) => l.toUpperCase());
+};
+
+function getTopMethod(a: any) {
+  const raw = getTopMethodRaw(a);
+  return methodLabelFromRaw(raw);
+};
+
+function getPrice(a: any): number { return a.current_price ?? a.detectionResults?.[0]?.currentValue ?? a.rawData?.mark_price };
+
+function getBaseline(a: any): number { return a.baseline_value ?? a.detectionResults?.[0]?.baselineValue ?? a.rawData?.index_price };
+
+function getDeltaPct(a: any) {
+  const p = getPrice(a);
+  const b = getBaseline(a);
+  return (typeof p === 'number' && typeof b === 'number' && isFinite(b) && b !== 0) ? ((p - b) / b) * 100 : undefined;
+};
+
+const alertItemGridStyle = {
+  display: 'grid',
+  gridTemplateColumns: '75px 100px 140px 1fr 1fr 60px 60px 200px',
+  columnGap: 12,
+  alignItems: 'center',
+  width: '100%',
+  paddingLeft: 8,
+  paddingRight: 8
+} as const satisfies React.CSSProperties;
+
+const numStyle: React.CSSProperties = { fontFamily: 'monospace', justifySelf: 'end' };
+
+function renderAlertItem(a: any) {
+  const pct = getDeltaPct(a);
+  const price = getPrice(a);
+  const base = getBaseline(a);
+  const method = getTopMethod(a);
+  const sev = a.severity;
+  const color = severityColor(sev);
+
+  const isUp = typeof pct === 'number' && pct > 0;
+  const isDown = typeof pct === 'number' && pct < 0;
+  const bg = isUp ? 'rgba(0, 200, 83, 0.08)' : isDown ? 'rgba(244, 67, 54, 0.08)' : 'transparent';
+  const left = isUp ? '#00C853' : isDown ? '#F44336' : '#d9d9d9';
+  const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : undefined;
+
+  const fmt = (v: any, d = 5) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'
+  return (
+    <antd.List.Item key={a.id} style={{ background: bg, borderLeft: `4px solid ${left}`, borderRadius: 2, margin: '0.35em 0' }}>
+      <div style={alertItemGridStyle}>
+        <antd.Tag color={color} style={{ justifySelf: 'start' }}>{sev}</antd.Tag>
+        <a style={{ cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} onClick={() => api.utils.setActiveSymbol(a.symbol.replace('USDC', '').replace('USDT', '') + '-PERP')}><strong>{a.symbol}</strong></a>
+        <span style={{ opacity: 0.9 }}>{method}</span>
+        <span style={numStyle}>{fmt(base)}</span>
+        <span style={numStyle}>{fmt(price)}</span>
+        <span style={{ ...numStyle, color: pctColor }}>{typeof pct === 'number' ? pct.toFixed(2) + '%' : '-'}</span>
+        <span style={{ opacity: 0.9 }}>{dayjs(a._timeMs).fromNow()}</span>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <antd.Button variant="outlined">Long 5%</antd.Button>
+          <antd.Button variant="outlined" danger>Short 5%</antd.Button>
+        </div>
+      </div>
+    </antd.List.Item>
+  )
+};
+
+// Alternative List Item layouts
+function renderAlertItemCompact(a: any) {
+  const pct = getDeltaPct(a)
+  const price = getPrice(a)
+  const sev = a.severity
+  const color = severityColor(sev)
+  const isUp = typeof pct === 'number' && pct > 0
+  const isDown = typeof pct === 'number' && pct < 0
+  const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : undefined
+  const gridStyle = {
+    display: 'grid',
+    gridTemplateColumns: '70px 1fr 90px 70px',
+    alignItems: 'center',
+    columnGap: 10,
+    width: '100%'
+  } as const
+  const numStyle: React.CSSProperties = { fontFamily: 'monospace', justifySelf: 'end' }
+  const fmt = (v: any, d = 4) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'
+  return (
+    <antd.List.Item key={a.id} style={{ margin: '0.25em 0' }}>
+      <div style={gridStyle}>
+        <antd.Tag color={color} style={{ justifySelf: 'start' }}>{sev}</antd.Tag>
+        <a style={{ cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} onClick={() => api.utils.setActiveSymbol(a.symbol.replace('USDC', '').replace('USDT', '')+'-PERP')}><strong>{a.symbol}</strong></a>
+        <span style={numStyle}>{fmt(price)}</span>
+        <span style={{ ...numStyle, color: pctColor }}>{typeof pct === 'number' ? pct.toFixed(2) + '%' : '-'}</span>
+      </div>
+    </antd.List.Item>
+  )
+}
+
+function renderAlertItemCard(a: any) {
+  const pct = getDeltaPct(a)
+  const price = getPrice(a)
+  const base = getBaseline(a)
+  const sev = a.severity
+  const color = severityColor(sev)
+  const isUp = typeof pct === 'number' && pct > 0
+  const isDown = typeof pct === 'number' && pct < 0
+  const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : undefined
+  const numStyle: React.CSSProperties = { fontFamily: 'monospace' }
+  const fmt = (v: any, d = 5) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'
+  return (
+    <antd.List.Item key={a.id} style={{ margin: '0.5em 0' }}>
+      <antd.Card size="small" style={{ width: '100%', background: 'rgba(255,255,255,0.02)' }} title={(<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <antd.Tag color={color}>{sev}</antd.Tag>
+        <a style={{ cursor: 'pointer' }} onClick={() => api.utils.setActiveSymbol(a.symbol.replace('USDC', '').replace('USDT', '')+'-PERP')}><strong>{a.symbol}</strong></a>
+      </div>)}>
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div>Method: {getTopMethod(a)}</div>
+          <div style={numStyle}>Price: {fmt(price)}</div>
+          <div style={numStyle}>Base: {fmt(base)}</div>
+          <div style={{ ...numStyle, color: pctColor }}>Δ%: {typeof pct === 'number' ? pct.toFixed(2) + '%' : '-'}</div>
+        </div>
+      </antd.Card>
+    </antd.List.Item>
+  )
+}
+
+function renderAlertItemMinimal(a: any) {
+  const pct = getDeltaPct(a)
+  const isUp = typeof pct === 'number' && pct > 0
+  const isDown = typeof pct === 'number' && pct < 0
+  const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : undefined
+  const fmt = (v: any, d = 4) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'
+  return (
+    <antd.List.Item key={a.id} style={{ margin: '0.15em 0' }}>
+      <div style={{ display: 'flex', gap: 10, width: '100%', alignItems: 'baseline' }}>
+        <strong>{a.symbol}</strong>
+        <span style={{ opacity: 0.8 }}>{getTopMethod(a)}</span>
+        <span style={{ fontFamily: 'monospace' }}>{fmt(getPrice(a))}</span>
+        <span style={{ fontFamily: 'monospace', color: pctColor }}>{typeof pct === 'number' ? pct.toFixed(2) + '%' : '-'}</span>
+      </div>
+    </antd.List.Item>
+  )
+}
+
+// Banner-style List Item layout
+function renderAlertItemBanner(a: any) {
+  const pct = getDeltaPct(a)
+  const price = getPrice(a)
+  const base = getBaseline(a)
+  const method = getTopMethod(a)
+  const sev = a.severity
+  const color = severityColor(sev)
+
+  const isUp = typeof pct === 'number' && pct > 0
+  const isDown = typeof pct === 'number' && pct < 0
+  const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : '#d9d9d9'
+  const accent = isUp ? '#00C853' : isDown ? '#F44336' : '#7c7c7c'
+  const tileBg = isUp ? 'rgba(0,200,83,0.10)' : isDown ? 'rgba(244,67,54,0.10)' : 'rgba(255,255,255,0.04)'
+
+  const fmt = (v: any, d = 5) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'
+
+  // Rough "past X seconds" text from alert time
+  const now = Date.now()
+  const ms = Math.max(0, now - (a._timeMs || now))
+  const secs = Math.max(1, Math.round(ms / 1000))
+  const agoText = secs >= 60 ? `${Math.floor(secs/60)} mins` : `${secs} seconds`
+
+  const chipStyle: React.CSSProperties = {
+    borderRadius: 6,
+    padding: '8px 12px',
+    textAlign: 'left',
+    fontFamily: 'system-ui, sans-serif'
+  }
+
+  return (
+    <antd.List.Item key={a.id} style={{ margin: '0.45em 0' }}>
+      <div style={{ minWidth: '666px', width: '100%', border: `1px solid ${color}`, borderRadius: 8, background: 'rgba(0,0,0,0.25)', padding: 10 }}>
+        <div style={{ display: 'flex', gap: 12 }}>
+
+          {/* Main content */}
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* Header row */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <antd.Tag color={color}>{sev}</antd.Tag>
+              </div>
+            </div>
+
+            {/* Title line */}
+            <div style={{ fontSize: 14, textAlign: 'start' }}>
+              <a style={{ cursor: 'pointer' }} onClick={() => api.utils.setActiveSymbol(a.symbol.replace('USDC', '').replace('USDT', '')+'-PERP')}>
+                <strong>{a.symbol}</strong>
+              </a>{' '}
+              <span style={{ color: pctColor, fontWeight: 600 }}>{typeof pct === 'number' ? (pct > 0 ? '+' : '') + pct.toFixed(2) + '%' : '-'}</span>{' '}
+              <span style={{ opacity: 0.75 }}>in the past {agoText}</span>
+            </div>
+
+            {/* Chips row */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
+              <antd.Button style={{...chipStyle, color: 'rgba(0, 200, 83, 0.73)', background: 'rgba(0,200,83,0.10)', border: `1px solid #00C85340` }}>
+                <div style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 600 }}>1k</div>
+              </antd.Button>
+              <antd.Button style={{...chipStyle, color: 'rgba(0, 200, 83, 0.73)', background: 'rgba(0,200,83,0.10)', border: `1px solid #00C85340` }}>
+                <div style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 600 }}>100k</div>
+              </antd.Button>
+              <antd.Button style={{...chipStyle, color: 'rgba(244,67,54, 0.73)', background: 'rgba(244,67,54,0.10)', border: `1px solid #F4433640` }}>
+                <div style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 600 }}>1k</div>
+              </antd.Button>
+              <antd.Button style={{...chipStyle, color: 'rgba(244,67,54, 0.73)', background: 'rgba(244,67,54,0.10)', border: `1px solid #F4433640` }}>
+                <div style={{ textAlign: 'center', fontFamily: 'monospace', fontWeight: 600 }}>100k</div>
+              </antd.Button>
+            </div>
+
+            {/* Footer row */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', opacity: 0.7, fontSize: 12 }}>
+              <span>{dayjs(a._timeMs).format('HH:mm:ss')}</span>
+              <span>{dayjs(a._timeMs).fromNow()}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </antd.List.Item>
+  )
+}
+
+
+const FILTERS_KEY = 'ts_alert_filters';
+const availableMethodOptions = METHOD_OPTIONS.map((m: MethodOption) => ({ value: m, label: methodLabelFromRaw(m) }));
+
+const availableSeverities = SEVERITY_OPTIONS;
+const FEED_PREFERRED_QUOTES: string[] = ['USDT', 'USDC'];
+
+const Component = () => {
+  const [layout, setLayout] = React.useState<'Default' | 'Compact' | 'Card' | 'Minimal' | 'Banner'>('Default');
+  const renderers: Record<string, (a: any) => JSX.Element> = {
+    Default: renderAlertItem,
+    Compact: renderAlertItemCompact,
+    Card: renderAlertItemCard,
+    Minimal: renderAlertItemMinimal,
+    Banner: renderAlertItemBanner,
+  };
+
+  const [websocketUrl, setWebsocketUrl] = React.useState<string>('127.0.0.1:3001/alerts');
+  const [wsFullUrl, setWsFullUrl] = React.useState<string>(`${scheme}://${websocketUrl}`);
+  const [httpBaseUrl, setHttpBaseUrl] = React.useState<string>(window.location.protocol + '//127.0.0.1:3001');
+  const [websocketConnected, setWebsocketConnected] = React.useState(false);
+  const [websocket, setWebsocket] = React.useState<WebSocket | null>(null);
+  const [alerts, setAlerts] = React.useState<NormalizedAlert[]>([]);
+
+  // Filters state
+  const [filterOpen, setFilterOpen] = React.useState(false);
+  const [selectedSymbols, setSelectedSymbols] = React.useState<string[]>([]);
+  const [selectedMethods, setSelectedMethods] = React.useState<string[]>([]);
+  const [selectedSeverities, setSelectedSeverities] = React.useState<string[]>([]);
+
+  const saveFiltersToStorage = React.useCallback(() => {
+    try {
+      const payload = { symbols: selectedSymbols, methods: selectedMethods, severities: selectedSeverities }
+      localStorage.setItem(FILTERS_KEY, JSON.stringify(payload))
+    } catch { }
+  }, [selectedSymbols, selectedMethods, selectedSeverities])
+
+  const loadFiltersFromStorage = React.useCallback(() => {
+    try {
+      const raw = localStorage.getItem(FILTERS_KEY)
+      if (!raw) return
+      const obj = JSON.parse(raw)
+      if (Array.isArray(obj.symbols)) setSelectedSymbols(obj.symbols as string[])
+      if (Array.isArray(obj.methods)) setSelectedMethods(obj.methods as string[])
+      if (Array.isArray(obj.severities)) setSelectedSeverities(obj.severities as string[])
+    } catch { }
+  }, [])
+
+  React.useEffect(() => { loadFiltersFromStorage() }, [loadFiltersFromStorage])
+  React.useEffect(() => { saveFiltersToStorage() }, [saveFiltersToStorage])
+
+  function applyFilters() {
+    setFilterOpen(false)
+    saveFiltersToStorage()
+    sendWsFilters(websocket)
+    const since = lastTsRef.current || 0
+    loadHistoryPage(buildFilterParams({ limit: 200, since }))
+  }
+
+  function resetFilters() {
+    setSelectedSymbols([])
+    setSelectedMethods([])
+    setSelectedSeverities([])
+    setTimeout(() => applyFilters(), 0)
+  }
+
+
+  // Available filter values derived from current alerts
+  const availableSymbols = React.useMemo(() => {
+    try {
+      const mkts = api.exchange?.getMarkets?.()
+      if (!mkts.length) return Array.from(new Set(alerts.map(x => x.symbol).filter(Boolean))) as string[]
+      const mktSymbols = new Set((mkts as any[]).map((m: any) => m.symbol).filter(Boolean))
+      const alertSymbols = new Set(alerts.map(a => a.symbol).filter(Boolean))
+      const usable = mktSymbols.size ? Array.from([...alertSymbols].filter(s => mktSymbols.has(s))) : Array.from(alertSymbols)
+      return usable
+    } catch {
+      return Array.from(new Set(alerts.map(a => a.symbol).filter(Boolean))) as string[]
+    }
+  }, [alerts])
+
+  // Symbol normalization: map market symbols to backend feed symbols (Binance-style)
+
+  function toFeedCandidates(sym: string): string[] {
+    try {
+      if (!sym) return []
+      if (sym.includes('-')) {
+        const [base, quoteRaw] = sym.split('-')
+        const quote = (quoteRaw || '').toUpperCase()
+        if (quote === 'USD') return FEED_PREFERRED_QUOTES.map(q => `${base}${q}`)
+        if (quote === 'USDT' || quote === 'USDC') return [`${base}${quote}`]
+        if (quote === 'PERP') return FEED_PREFERRED_QUOTES.map(q => `${base}${q}`)
+        return [sym]
+      } else {
+        // Contiguous style, pass through
+        return [sym]
+      }
+    } catch { return [sym] }
+  }
+
+  function expandSymbolsForFeed(symbols: string[]): string[] {
+    const out = new Set<string>()
+    for (const s of symbols || []) for (const f of toFeedCandidates(s)) if (f) out.add(f)
+    return Array.from(out)
+  }
+
+  // Apply filters
+  const filteredAlerts = React.useMemo(() => {
+    return alerts.filter(a => {
+
+      const symOk = selectedSymbols.length === 0 || selectedSymbols.includes(a.symbol)
+      const methodOk = selectedMethods.length === 0 || selectedMethods.includes(getTopMethodRaw(a))
+      const sevOk = selectedSeverities.length === 0 || selectedSeverities.includes(a.severity)
+      return symOk && methodOk && sevOk
+    }).sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0))
+  }, [alerts, selectedSymbols, selectedMethods, selectedSeverities])
+
+  // Track latest received time for backfill
+  const lastTsRef = React.useRef<number>(0)
+
+  // Build query params using normalized/expanded symbols for backend feed
+  function buildFilterParams(base?: { limit?: number; since?: number; until?: number }) {
+    const qp = new URLSearchParams()
+    if (base?.limit) qp.set('limit', String(base.limit))
+    if (base?.since) qp.set('since', String(base.since))
+    if (base?.until) qp.set('until', String(base.until))
+    if (selectedSymbols.length) {
+      const feedSyms = expandSymbolsForFeed(selectedSymbols)
+      if (feedSyms.length) qp.set('symbols', feedSyms.join(','))
+    }
+    if (selectedMethods.length) qp.set('methods', selectedMethods.join(','))
+    if (selectedSeverities.length) qp.set('severities', selectedSeverities.join(','))
+    return qp
+  }
+
+  function sendWsFilters(ws: WebSocket | null) {
+    if (!ws) return
+    const msg = {
+      type: websocket ? 'update_filters' : 'subscribe',
+      filters: {
+        symbols: selectedSymbols,
+        methods: selectedMethods,
+        severities: selectedSeverities,
+      }
+    }
+    try { ws.send(JSON.stringify(msg)) } catch { }
+  }
+
+  async function loadHistoryPage(params: URLSearchParams) {
+    const res = await fetch(`${httpBaseUrl}/alerts?` + params.toString())
+    const { data } = await res.json()
+    const normalized = data.map(normalizeAlert)
+    if (normalized.length) {
+      const maxTs = Math.max(...normalized.map((x: any) => x._timeMs || 0))
+      if (maxTs > (lastTsRef.current || 0)) lastTsRef.current = maxTs
+    }
+    setAlerts(prev => {
+      const byId = new Map(prev.map(x => [x.id, x]))
+      for (const it of normalized) if (!byId.has(it.id)) byId.set(it.id, it)
+      return Array.from(byId.values())
+        .sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0))
+        .slice(0, 1000)
+    })
+  }
+
+  async function loadMore() {
+    const until = oldestMs(alerts) ? oldestMs(alerts) - 1 : Date.now()
+    const qp = buildFilterParams({ limit: 50, until })
+    await loadHistoryPage(qp)
+  }
+
+  React.useEffect(() => {
+    const full = `${scheme}://${websocketUrl}`
+    setWsFullUrl(full)
+    setHttpBaseUrl((new URL(full.replace(/^ws/, 'http'))).origin)
+  }, [websocketUrl])
+
+
+  const disconnectWebsocket = () => {
+    if (websocket) {
+      websocket.close()
+      setWebsocketConnected(false)
+      setWebsocket(null)
+    }
+  }
+
+  const connectWebsocket = () => {
+    if (wssRegex.test(wsFullUrl)) {
+      if (websocket) {
+        websocket.close()
+      }
+      const newWebsocket = new WebSocket(wsFullUrl)
+      newWebsocket.onopen = () => {
+        setWebsocketConnected(true)
+        setWebsocket(newWebsocket)
+        setAlerts([])
+        try { sendWsFilters(newWebsocket) } catch { }
+        // initial backfill with applied filters
+        loadHistoryPage(buildFilterParams({ limit: 50 }))
+      }
+      newWebsocket.onmessage = (e) => {
+        const msg = JSON.parse(e.data)
+        if (msg?.type === 'welcome' || msg?.type === 'subscribed') return
+        const item = normalizeAlert(msg)
+        if (item?._timeMs && item._timeMs > lastTsRef.current) lastTsRef.current = item._timeMs
+        setAlerts(prev => {
+          const seen = new Set(prev.map(x => x.id))
+          if (seen.has(item.id)) return prev
+          const next = [item, ...prev]
+          return next.sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0)).slice(0, 500)
+        })
+      }
+      newWebsocket.onclose = () => {
+        setWebsocketConnected(false)
+        setWebsocket(null)
+        toast.error('WebSocket connection closed')
+      }
+      newWebsocket.onerror = () => {
+        setWebsocketConnected(false)
+        setWebsocket(null)
+        if (!websocketConnected) {
+          toast.error(`[WebSocket] Failed to Connect to ${scheme}` + websocketUrl)
+        } else {
+          toast.error('[WebSocket] Unknown Error')
+        }
+      }
+      setWebsocket(newWebsocket)
+    } else {
+      toast.error('Invalid WebSocket URL')
+    }
+  }
+
+
+  return (
+    <antd.Flex gap="middle" style={{ maxHeight: '100vh', width: '100%', padding: '1em', backgroundColor: "#00000000" }}>
+
+      {/* Filters Modal */}
+      <antd.Modal
+        title="Filter Alerts"
+        open={filterOpen}
+        onCancel={() => setFilterOpen(false)}
+        footer={(
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <antd.Button onClick={() => setFilterOpen(false)}>Cancel</antd.Button>
+            <antd.Button onClick={resetFilters}>Reset</antd.Button>
+            <antd.Button type="primary" onClick={() => {
+              setFilterOpen(false)
+              sendWsFilters(websocket)
+              const since = lastTsRef.current || 0
+              loadHistoryPage(buildFilterParams({ limit: 200, since }))
+            }}>Apply</antd.Button>
+          </div>
+        )}
+      >
+        <div style={{ display: 'grid', gap: 12 }}>
+          <div>
+            <div style={{ marginBottom: 6 }}>Symbols</div>
+            <antd.Select
+              mode="multiple"
+              allowClear
+              style={{ width: '100%' }}
+              placeholder="Select symbols"
+              options={availableSymbols.map(s => ({ value: s, label: s }))}
+              value={selectedSymbols}
+              onChange={(vals: string[]) => setSelectedSymbols(vals)}
+            />
+          </div>
+          <div>
+            <div style={{ marginBottom: 6 }}>Methods</div>
+            <antd.Select
+              mode="multiple"
+              allowClear
+              style={{ width: '100%' }}
+              placeholder="Select methods"
+              options={availableMethodOptions}
+              value={selectedMethods}
+              onChange={(vals: string[]) => setSelectedMethods(vals)}
+            />
+          </div>
+          <div>
+            <div style={{ marginBottom: 6 }}>Severity</div>
+            <antd.Select
+              mode="multiple"
+              allowClear
+              style={{ width: '100%' }}
+              placeholder="Select severities"
+              options={availableSeverities.map(s => ({ value: s, label: s }))}
+              value={selectedSeverities}
+              onChange={(vals: string[]) => setSelectedSeverities(vals)}
+            />
+          </div>
+        </div>
+      </antd.Modal>
+
+      <antd.Layout style={layoutStyle}>
+        <antd.Layout.Header style={headerStyle}>
+          <antd.Space style={{ margin: '0 auto' }}>
+            <antd.Input
+              addonBefore={(<span style={{ color: '#fff' }}>{scheme + '://'}</span>)}
+              addonAfter={(<div style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: websocketConnected ? 'rgba(195, 255, 122, 1)' : 'red' }}></div>)}
+              width="96px"
+              type="url"
+              value={websocketUrl}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWebsocketUrl(e.target.value)}
+            />
+            {
+              websocketConnected ? (
+                <antd.Tooltip title="Disconnect from WebSocket">
+                  <antd.Button danger onClick={disconnectWebsocket}>
+                    <icons.DisconnectOutlined />
+                  </antd.Button>
+                </antd.Tooltip>
+              ) : (
+                <antd.Tooltip title="Connect to WebSocket">
+                  <antd.Button onClick={connectWebsocket}>
+                    <icons.LinkOutlined />
+                  </antd.Button>
+                </antd.Tooltip>
+              )
+            }
+            <antd.Select size="small" value={layout} style={{ width: 140 }} onChange={(val) => setLayout(val as any)} options={[
+              { value: 'Default', label: 'Default' },
+              { value: 'Compact', label: 'Compact' },
+              { value: 'Card', label: 'Card' },
+              { value: 'Minimal', label: 'Minimal' },
+              { value: 'Banner', label: 'Banner' },
+            ]} />
+            <antd.Button onClick={() => setFilterOpen(true)} icon={<icons.FilterOutlined />}>Filter</antd.Button>
+            <antd.Button onClick={loadMore}>Load older</antd.Button>
+          </antd.Space>
+        </antd.Layout.Header>
+        <antd.Layout.Content style={contentStyle}>
+          <antd.Row style={{ height: 'calc(100% - 30px)' }}>
+            <antd.Col style={{ overflow: 'auto' }}>
+              <antd.List className="alert-list">
+                {filteredAlerts.map(a => (renderers[layout] || renderAlertItem)(a))}
+              </antd.List>
+            </antd.Col>
+          </antd.Row>
+        </antd.Layout.Content>
+      </antd.Layout>
+    </antd.Flex>
+  );
+}
+
+// For development, will be removed in build
+export default Component

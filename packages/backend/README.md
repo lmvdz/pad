@@ -5,7 +5,7 @@ A real-time cryptocurrency price anomaly detection system that monitors Binance 
 ## Features
 
 - **Real-time Data Ingestion**: WebSocket connection to Binance futures mark price stream
-- **Multiple Detection Algorithms**: 
+- **Multiple Detection Algorithms**:
   - Z-score analysis for statistical outliers
   - Percentage change detection for rapid price movements
   - Moving average deviation detection for trend anomalies
@@ -221,6 +221,171 @@ const health = await anomalyService.healthCheck();
 
 ISC License - see LICENSE file for details.
 
+## Real-time Alerts via WebSocket (uWebSockets.js)
+
+The backend can broadcast every generated anomaly alert to WebSocket subscribers using uWebSockets.js.
+
+- Default server: enabled when running analytics (toggle via `UWS_ENABLED`)
+- Default bind: `ws://0.0.0.0:3000/ws`
+- Health check: a GET to `/` on the same port returns a simple text message
+
+Environment variables:
+
+- `UWS_ENABLED`: "1" to start server from analytics (default "1")
+- `UWS_HOST`: host to bind (default `0.0.0.0`)
+- `UWS_PORT`: port (default `3000`)
+- `UWS_PATH`: WebSocket path (default `/ws`)
+- `UWS_SSL_KEY_FILE`: path to TLS key (enables wss if set with cert)
+- `UWS_SSL_CERT_FILE`: path to TLS cert (enables wss if set with key)
+
+Quick start / local smoke:
+
+```bash
+# 1) Install dependency (already in backend):
+pnpm --filter packages/backend add uNetworking/uWebSockets.js#v20.52.0
+
+# 2) Start analytics (also starts WS server if UWS_ENABLED=1)
+pnpm --filter packages/backend run analytics -- --mode development
+# or run a looped smoke server (emits test alerts every 1s on ws://127.0.0.1:3002/ws):
+pnpm --filter packages/backend run ws:serve
+
+# 3) Verify with a tiny client (reads .env)
+pnpm --filter packages/backend exec tsx src/realtime/ws-smoke-client.ts
+```
+
+Mode overlays:
+- Copy the examples:
+  - cp packages/backend/.env.development.example packages/backend/.env.development
+  - cp packages/backend/.env.production.example packages/backend/.env.production
+- When running with -- --mode development, .env.development overlays .env
+- Similarly, .env.production overlays .env for production runs
+
+### Environment profiles and variables
+
+Recommended profiles:
+- Development: use `.env` + `.env.development` (run with `-- --mode development`)
+- Production: use `.env` + `.env.production` (run with `-- --mode production`)
+
+Key variables (set in `.env` and override per profile as needed):
+- InfluxDB: `INFLUXDB_URL`, `API_TOKEN`, `DATABASE`
+- Persistence: `ANOMALY_PERSIST_ALERTS=true`, `ANOMALY_ALERT_MEASUREMENT=anomalies`
+- Analytics tuning: `ANALYTICS_POLL_INTERVAL_MS`, `ANALYTICS_LOOKBACK_SECONDS`, `ANALYTICS_FETCH_LIMIT`, `ANALYTICS_SYMBOLS`
+- NATS Core: `NATS_URL`, `NATS_SUBJECT`, `NATS_PUBLISH_ENABLED`, `NATS_SUBSCRIBE_ENABLED`
+- Dedicated WS/HTTP: `ALERT_WS_HOST`, `ALERT_WS_PORT`, `ALERT_WS_PATH`
+- In-process WS (analytics): `UWS_ENABLED`, `UWS_HOST`, `UWS_PORT`, `UWS_PATH`
+
+Minimal `.env` example (edit tokens/URLs):
+- `INFLUXDB_URL=http://127.0.0.1:8181`
+- `API_TOKEN=REPLACE_ME`
+- `DATABASE=crypto_mark_prices`
+- `ANOMALY_PERSIST_ALERTS=true`
+- `NATS_URL=nats://127.0.0.1:4222`
+- `NATS_SUBJECT=alerts.v1`
+- `ALERT_WS_HOST=127.0.0.1`
+- `ALERT_WS_PORT=3001`
+- `ALERT_WS_PATH=/alerts`
+
+
+### Environment variables reference
+
+- INFLUXDB_URL: InfluxDB HTTP URL. Default: none (required for analytics and /alerts).
+- API_TOKEN: InfluxDB API token. Default: none (required for analytics and /alerts).
+- DATABASE: InfluxDB database/bucket. Default: none (required for analytics and /alerts).
+- ANOMALY_PERSIST_ALERTS: Enable writing alerts to Influx. Default: false (enable by setting to "true").
+- ANOMALY_ALERT_MEASUREMENT: Measurement name for alerts. Default: "anomalies".
+- ANOMALIES_MEASUREMENT: Alternate measurement name used by /alerts if set. Default: unset.
+
+Analytics tuning
+- ANALYTICS_POLL_INTERVAL_MS: Poll loop interval. Default: 250.
+- ANALYTICS_LOOKBACK_SECONDS: Query lookback window. Default: 10.
+- ANALYTICS_FETCH_LIMIT: Max rows per poll. Default: 2000.
+- ANALYTICS_SYMBOLS: Comma-separated symbols to filter (empty = all). Default: empty.
+- ANALYTICS_PRINT_ALERTS: Print per-alert lines. Default: 1 (set to 0 to suppress).
+- ANALYTICS_MIN_SEVERITY: Minimum severity to print/consider in console output. Default: MEDIUM.
+- ANALYTICS_MAX_ALERTS_PER_POLL: Cap per-poll printed alerts. Default: 10.
+- ANALYTICS_AGG_SUMMARY_EVERY_MS: Aggregate print throttle. Default: 10000.
+- ANALYTICS_ROLLING_WINDOW_SEC: Aggregate window size. Default: 10.
+- ANALYTICS_TOP_SYMBOLS_COUNT: Top symbols to show in aggregate. Default: 5.
+- ANALYTICS_AGG_PRINT_WHEN_ZERO (AGG_PRINT_WHEN_ZERO): Print aggregate when zero. Default: 0 (false).
+- ANALYTICS_AGG_PRINT_ENABLED (AGG_PRINT_ENABLED): Enable aggregate prints. Default: 0 (false).
+
+In-process WebSocket (analytics)
+- UWS_ENABLED: Start WS inside analytics. Default: 1.
+- UWS_HOST: Bind host. Default: 0.0.0.0.
+- UWS_PORT: Port. Default: 3000.
+- UWS_PATH: Path. Default: /ws.
+- UWS_SSL_KEY_FILE / UWS_SSL_CERT_FILE: Enable TLS when both set. Default: unset.
+
+Dedicated WS/HTTP server (NATS-routed)
+- ALERT_WS_HOST: Bind host. Default: 0.0.0.0.
+- ALERT_WS_PORT: Port. Default: 3001.
+- ALERT_WS_PATH: Base path for WS and HTTP. Default: /alerts.
+- WS_TEST_EMIT: If "1", periodically emits test alerts. Default: 0.
+
+NATS Core bridge
+- NATS_URL: NATS server URL. Default: nats://127.0.0.1:4222.
+- NATS_SUBJECT: Base subject. Default: alerts.v1.
+- NATS_PUBLISH_ENABLED: Publish from analytics. Default: 1.
+- NATS_SUBSCRIBE_ENABLED: Subscribe in dedicated server. Default: 1.
+
+Smoke client
+- WS_SMOKE_URL: WS URL to connect in the smoke client. Default: ws://127.0.0.1:3001/ws or /alerts depending on usage.
+- WS_SMOKE_TIMEOUT_MS: Client timeout. Default: 7000.
+
+
+
+Frontend note:
+- The included Tealstreet demo uses `wss://` by default; for local non‑TLS dev, either
+  - enable TLS with `UWS_SSL_KEY_FILE`/`UWS_SSL_CERT_FILE`, or
+  - temporarily change the demo to use `ws://` while developing
+
+### Dedicated NATS‑routed WS + HTTP server
+
+The standalone server subscribes to NATS Core (no Docker required) and exposes WS endpoints and an HTTP history API.
+
+- Base WS endpoint (all alerts):
+  - `ws://<host>:<port>/alerts` (subscribes to `alerts.v1`)
+- Method-specific WS endpoints (deterministic top_method):
+  - `ws://<host>:<port>/alerts/PERCENTAGE_CHANGE` (subscribes to `alerts.v1.PERCENTAGE_CHANGE`)
+  - `ws://<host>:<port>/alerts/Z_SCORE` (subscribes to `alerts.v1.Z_SCORE`)
+  - `ws://<host>:<port>/alerts/MOVING_AVERAGE_DEVIATION` (subscribes to `alerts.v1.MOVING_AVERAGE_DEVIATION`)
+  - `ws://<host>:<port>/alerts/SHORT_HORIZON_SPIKE` (subscribes to `alerts.v1.SHORT_HORIZON_SPIKE`)
+- HTTP history endpoint (backed by Influx):
+  - `GET http://<host>:<port>/alerts?symbol=...&severity=...&top_method=...&limit=...&since=...&until=...`
+
+Run it:
+
+```bash
+# 0) Copy and edit env (use .env, or .env.development / .env.production overlays)
+cp packages/backend/.env.example packages/backend/.env
+# Edit packages/backend/.env to set:
+# NATS_URL=nats://127.0.0.1:4222
+# NATS_SUBJECT=alerts.v1
+# ALERT_WS_HOST=0.0.0.0
+# ALERT_WS_PORT=3001
+# ALERT_WS_PATH=/alerts
+# INFLUXDB_URL=...
+# API_TOKEN=...
+# DATABASE=...
+
+# 1) Start native nats-server (install binary from official releases or brew on macOS)
+nats-server -p 4222
+
+# 2) Start dedicated WS/HTTP server (reads .env automatically)
+pnpm --filter packages/backend run ws:alerts
+
+# 3) Fetch recent alerts (HTTP)
+curl "http://127.0.0.1:3001/alerts?top_method=PERCENTAGE_CHANGE&limit=20"
+# Connect websocket (all alerts)
+wscat -c ws://127.0.0.1:3001/alerts
+# Connect websocket (method-specific)
+wscat -c ws://127.0.0.1:3001/alerts/PERCENTAGE_CHANGE
+```
+
+NATS publishing (analytics):
+- Analytics publishes to `alerts.v1` and `alerts.v1.<TOP_METHOD>`
+- `TOP_METHOD` selection priority: PERCENTAGE_CHANGE > Z_SCORE > MOVING_AVERAGE_DEVIATION > SHORT_HORIZON_SPIKE (fallback: highest severity)
+
 ## Support
 
 For issues and questions:
@@ -236,6 +401,18 @@ For issues and questions:
 2. **No Anomalies Detected**: Check thresholds and ensure sufficient historical data
 3. **High Memory Usage**: Adjust cache TTL or monitored symbols
 4. **Slow Performance**: Review database query performance and cache hit rates
+
+### Dedicated Alert WS Server
+
+Run a standalone uWebSockets.js alert server (no analytics process):
+
+```bash
+# Start dedicated server on 0.0.0.0:3001/alerts (reads .env)
+pnpm --filter packages/backend run ws:alerts
+
+# Optional: emit test alerts to validate connectivity (set in .env)
+# WS_TEST_EMIT=1
+```
 
 ### Debug Mode
 

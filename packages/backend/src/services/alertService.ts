@@ -11,6 +11,7 @@ import {
   ErrorType
 } from '@/types';
 import { randomUUID } from 'crypto';
+import { alertBus } from '@/realtime/alertBus';
 
 /**
  * Alert service for managing anomaly notifications
@@ -88,6 +89,13 @@ export class AlertService {
       console.error('⚠️  [AlertService] Failed to persist alert:', (e as any)?.message || e);
     });
 
+    // Broadcast via realtime bus
+    try {
+      alertBus.emitAlert(alert);
+    } catch (e) {
+      console.error('⚠️  [AlertService] Failed to emit alert to bus:', (e as any)?.message || e);
+    }
+
     // Future: Send notifications (email, webhook, etc.)
     await this.sendNotifications(alert);
 
@@ -151,6 +159,19 @@ export class AlertService {
     return `${maxSeverity} anomaly detected for ${data.symbol} at ${data.mark_price} using ${methods}`;
   }
 
+  // Choose a deterministic "top" method to tag/publish for consistent filtering
+  private selectTopMethod(results: AnomalyDetectionResult[]): AnomalyDetectionResult | undefined {
+    if (!results.length) return undefined;
+    // Prefer methods in this order, else highest severity, else first
+    const order = ['PERCENTAGE_CHANGE', 'Z_SCORE', 'MOVING_AVERAGE_DEVIATION', 'SHORT_HORIZON_SPIKE'] as const;
+    for (const m of order) {
+      const found = results.find(r => r.method === (m as any));
+      if (found) return found;
+    }
+    // Fallback: highest severity
+    return results.slice().sort((a, b) => (a.severity > b.severity ? -1 : a.severity < b.severity ? 1 : 0))[0] || results[0];
+  }
+
   /**
    * Determine overall severity from multiple detection results
    */
@@ -182,14 +203,18 @@ export class AlertService {
     if (!this.persistEnabled || !this.influxClient) return;
 
     const table = this.anomaliesMeasurement;
-    const tags = `symbol=${alert.symbol},severity=${alert.severity}`;
 
-    // Flatten detection results: keep top method and overall counts as fields
-    const top = alert.detectionResults[0];
+    // Determine "top" method and tag it for efficient filtering
+    const top = this.selectTopMethod(alert.detectionResults);
+    const topMethod = (top?.method as any) || 'UNKNOWN';
+    const tags = `symbol=${alert.symbol},severity=${alert.severity},top_method=${topMethod}`;
+
+    // Flatten detection results to fields (excluding top_method which is now a tag)
     const fields: Record<string, any> = {
+      id: alert.id,
+      message: alert.message,
       current_price: alert.rawData.mark_price,
       baseline_value: top?.baselineValue ?? alert.rawData.index_price,
-      top_method: top?.method || 'UNKNOWN',
       top_score: top?.score ?? 0,
       top_threshold: top?.threshold ?? 0,
       result_count: alert.detectionResults.length

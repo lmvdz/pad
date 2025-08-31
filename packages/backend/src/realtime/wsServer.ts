@@ -1,0 +1,230 @@
+import uWS from 'uWebSockets.js';
+import { alertBus } from '@/realtime/alertBus';
+import { AnomalyAlert } from '@/types';
+import { expandSymbolsForFeed } from '@/realtime/exchangeInfoCache';
+import { connect as natsConnect, StringCodec, NatsConnection, Subscription } from 'nats';
+
+export type WSServerOptions = {
+  host?: string; // default 0.0.0.0
+  port?: number; // default 3000
+  path?: string; // default '/ws'
+  extraMethodPaths?: string[]; // e.g., ['PERCENTAGE_CHANGE','Z_SCORE'] => mounts /ws/<METHOD>
+  register?: (app: uWS.TemplatedApp) => void; // optional: register extra http routes
+  busEnabled?: boolean; // default true; when false, do not subscribe to alertBus
+  nats?: { url?: string; subject?: string; name?: string }; // optional: map WS paths to NATS subjects
+};
+
+function safeStringify(obj: any): string {
+  try { return JSON.stringify(obj); } catch { return '{}'; }
+}
+
+  type ClientFilters = {
+    symbols?: Set<string>
+    methods?: Set<string>
+    severities?: Set<string>
+  }
+
+  function getTopMethodRawS(a: any): string | undefined {
+    return a?.top_method || a?.detectionResults?.[0]?.method || undefined
+  }
+
+  function matchesFilters(alert: any, f?: ClientFilters | null): boolean {
+    if (!f) return true
+    const sym = String(alert?.symbol || '').toUpperCase();
+    if (f.symbols && f.symbols.size && sym && !f.symbols.has(sym)) return false
+    const m = (getTopMethodRawS(alert) || '').toUpperCase();
+    if (f.methods && f.methods.size && (!m || !f.methods.has(m))) return false
+    const sev = String(alert?.severity || '').toUpperCase();
+    if (f.severities && f.severities.size && sev && !f.severities.has(sev)) return false
+    return true
+  }
+
+
+
+export function startAlertWSServer(opts: WSServerOptions = {}) {
+  const host = opts.host || process.env.UWS_HOST || '0.0.0.0';
+  const port = Number(opts.port || process.env.UWS_PORT || 3000);
+  const path = opts.path || process.env.UWS_PATH || '/ws';
+
+  // Optional TLS: provide cert and key file paths to enable wss
+  const key_file_name = process.env.UWS_SSL_KEY_FILE;
+  const cert_file_name = process.env.UWS_SSL_CERT_FILE;
+
+  const app: uWS.TemplatedApp = (key_file_name && cert_file_name)
+    ? uWS.SSLApp({ key_file_name, cert_file_name })
+    : uWS.App();
+
+  // Allow caller to register HTTP routes before listen
+  if (opts.register) {
+    try { opts.register(app); } catch (e) { console.error('[WS] register error:', (e as any)?.message || e); }
+  }
+
+  // Track sockets and per-connection filters by path
+  const socketsByPath = new Map<string, Set<any>>();
+  const filtersBySocket = new WeakMap<any, ClientFilters | null>();
+  function ensure(pathKey: string) {
+    let set = socketsByPath.get(pathKey);
+    if (!set) { set = new Set<any>(); socketsByPath.set(pathKey, set); }
+    return set;
+  }
+
+  // Base path
+  app.ws(path, {
+    compression: uWS.SHARED_COMPRESSOR,
+    maxPayloadLength: 16 * 1024,
+    idleTimeout: 60,
+    open: (ws) => {
+      ensure(path).add(ws);
+      filtersBySocket.set(ws, null);
+      ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path }));
+    },
+    message: (ws, message, isBinary) => {
+      if (isBinary) return;
+      try {
+        const txt = Buffer.from(message).toString('utf8');
+        const msg = JSON.parse(txt);
+        if (msg && (msg.type === 'subscribe' || msg.type === 'update_filters')) {
+          const f = msg.filters || {};
+          const symTokens = Array.isArray(f.symbols) ? f.symbols.map((s: any) => String(s || '').trim()).filter(Boolean) : [];
+          const expandedSyms = symTokens.length ? expandSymbolsForFeed(symTokens) : [];
+          const cf: ClientFilters = {
+            symbols: expandedSyms.length ? new Set(expandedSyms.map(s => String(s).toUpperCase())) : undefined,
+            methods: Array.isArray(f.methods) && f.methods.length ? new Set(f.methods.map((m: any) => String(m || '').toUpperCase())) : undefined,
+            severities: Array.isArray(f.severities) && f.severities.length ? new Set(f.severities.map((s: any) => String(s || '').toUpperCase())) : undefined,
+          };
+          filtersBySocket.set(ws, cf);
+          ws.send(safeStringify({ type: msg.type === 'subscribe' ? 'subscribed' : 'filters_updated', ts: Date.now(), filters: {
+            symbols: cf.symbols ? Array.from(cf.symbols) : [],
+            methods: cf.methods ? Array.from(cf.methods) : [],
+            severities: cf.severities ? Array.from(cf.severities) : [],
+          }}));
+        }
+      } catch {}
+    },
+    close: (ws) => {
+      ensure(path).delete(ws);
+    }
+  });
+
+  // Optional method-specific subpaths: /<path>/<METHOD>
+  const methodPaths = opts.extraMethodPaths || [];
+
+  // If NATS is configured, subscribe to base subject and per-method `${subject}.<METHOD>`
+  let nc: NatsConnection | null = null;
+  const sc = StringCodec();
+  const methodSubs: Subscription[] = [];
+  let baseSub: Subscription | null = null;
+
+  if (opts.nats) {
+    const natsUrl = opts.nats.url || process.env.NATS_URL || 'nats://127.0.0.1:4222';
+    const baseSubject = opts.nats.subject || process.env.NATS_SUBJECT || 'alerts.v1';
+    const name = opts.nats.name || `pad-ws-${Math.random().toString(36).slice(2,6)}`;
+    natsConnect({ servers: natsUrl, name }).then(conn => {
+      nc = conn;
+
+      // Base subject -> base WS path
+      baseSub = nc.subscribe(baseSubject);
+      (async () => {
+        for await (const msg of baseSub!) {
+          try {
+            const payload = sc.decode(msg.data);
+            const alert = JSON.parse(payload) as AnomalyAlert;
+            const set = socketsByPath.get(path);
+            if (set) for (const ws of set) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f)) ws.send(payload); } catch {} }
+          } catch {}
+        }
+      })().catch(() => {});
+
+      // Method-specific subjects -> method WS subpaths
+      for (const m of methodPaths) {
+        const subject = `${baseSubject}.${m}`;
+        const sub = nc.subscribe(subject);
+        methodSubs.push(sub);
+        (async () => {
+          for await (const msg of sub) {
+            try {
+              const payload = sc.decode(msg.data);
+              const alert = JSON.parse(payload) as AnomalyAlert;
+              const subPath = `${path}/${m}`;
+              const set = socketsByPath.get(subPath);
+              if (set) for (const ws of set) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f)) ws.send(payload); } catch {} }
+            } catch {}
+          }
+        })().catch(() => {});
+      }
+    }).catch(e => console.warn('[WS NATS] connect failed:', (e as any)?.message || e));
+  }
+
+  for (const m of methodPaths) {
+    const sub = `${path}/${m}`;
+    app.ws(sub, {
+      compression: uWS.SHARED_COMPRESSOR,
+      maxPayloadLength: 16 * 1024,
+      idleTimeout: 60,
+      open: (ws) => {
+        ensure(sub).add(ws);
+        filtersBySocket.set(ws, null);
+        ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: sub }));
+      },
+      message: (ws, message, isBinary) => {
+        if (isBinary) return;
+        try {
+          const txt = Buffer.from(message).toString('utf8');
+          const msg = JSON.parse(txt);
+          if (msg && (msg.type === 'subscribe' || msg.type === 'update_filters')) {
+            const f = msg.filters || {};
+            const symTokens = Array.isArray(f.symbols) ? f.symbols.map((s: any) => String(s || '').trim()).filter(Boolean) : [];
+            const expandedSyms = symTokens.length ? expandSymbolsForFeed(symTokens) : [];
+            const cf: ClientFilters = {
+              symbols: expandedSyms.length ? new Set(expandedSyms.map(s => String(s).toUpperCase())) : undefined,
+              methods: Array.isArray(f.methods) && f.methods.length ? new Set(f.methods.map((m: any) => String(m || '').toUpperCase())) : undefined,
+              severities: Array.isArray(f.severities) && f.severities.length ? new Set(f.severities.map((s: any) => String(s || '').toUpperCase())) : undefined,
+            };
+            filtersBySocket.set(ws, cf);
+            ws.send(safeStringify({ type: msg.type === 'subscribe' ? 'subscribed' : 'filters_updated', ts: Date.now(), filters: {
+              symbols: cf.symbols ? Array.from(cf.symbols) : [],
+              methods: cf.methods ? Array.from(cf.methods) : [],
+              severities: cf.severities ? Array.from(cf.severities) : [],
+            }}));
+          }
+        } catch {}
+      },
+      close: (ws) => {
+        ensure(sub).delete(ws);
+      }
+    });
+  }
+
+  // Broadcast alerts to all sockets directly (base path only), applying per-connection filters
+  const unsubscribe = (opts.busEnabled ?? true) ? alertBus.onAlert((alert: AnomalyAlert) => {
+    const msg = safeStringify(alert);
+    const baseSet = socketsByPath.get(path);
+    if (baseSet) for (const ws of baseSet) {
+      try {
+        const f = filtersBySocket.get(ws) || null;
+        if (matchesFilters(alert, f)) ws.send(msg);
+      } catch {}
+    }
+  }) : { stop: () => {} } as any;
+
+  app.any('/*', (res) => {
+    res.writeStatus('200 OK').end('Alert WS server running');
+  });
+
+  app.listen(host, port, (token) => {
+    if (token) {
+      const scheme = (key_file_name && cert_file_name) ? 'wss' : 'ws';
+      console.log(`🔊 uWebSockets.js alert server listening on ${scheme}://${host}:${port}${path}`);
+    } else {
+      console.error('❌ Failed to listen to port', port);
+    }
+  });
+
+  return {
+    stop: () => {
+      unsubscribe();
+      // uWS has no direct stop on App; rely on process manager to terminate
+    }
+  };
+}
+

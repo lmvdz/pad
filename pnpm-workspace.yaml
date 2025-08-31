@@ -1,2 +1,7 @@
-ignoredBuiltDependencies:
+packages:
+  - packages/*
+  
+onlyBuiltDependencies:
+  - protobufjs
+  - unrs-resolver
   - esbuild
