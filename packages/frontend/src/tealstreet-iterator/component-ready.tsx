@@ -781,7 +781,7 @@ const Component = () => {
         </antd.Layout.Header>
         <antd.Layout.Content style={contentStyle}>
           <antd.Row style={{ height: 'calc(100% - 30px)' }}>
-            <antd.Col style={{ overflow: 'auto', padding: '0 2em' }}>
+            <antd.Col style={{ overflow: 'auto', padding: '0 5em' }}>
               <antd.List className="alert-list">
                 {filteredAlerts.map(a => (renderers[layout] || renderAlertItem)(a))}
               </antd.List>
