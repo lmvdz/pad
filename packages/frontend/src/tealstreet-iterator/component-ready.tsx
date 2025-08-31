@@ -1,4 +1,4 @@
-const { antd, icons, toast, utils } = api;
+const { antd, icons, toast, utils, orders } = api;
 const { dayjs } = utils;
 
 const wssRegex = /^wss?:\/\//;
@@ -20,7 +20,8 @@ const contentStyle: React.CSSProperties = {
   lineHeight: '120px',
   color: '#fff',
   margin: '0.5em auto',
-  backgroundColor: '#0000'
+  backgroundColor: '#0000',
+  padding: '1em'
 };
 
 const layoutStyle: React.CSSProperties = {
@@ -37,7 +38,7 @@ const scheme = typeof window !== 'undefined' && window.location.protocol === 'ht
 type Alert = {
   id: string;
   symbol: string;
-  severity: string;
+  severity: SeverityOption;
   top_method: string;
   message: string;
   current_price: number;
@@ -57,6 +58,41 @@ function normalizeAlert(a: Alert): NormalizedAlert {
   const timeMs = a.time ? Number(a.time) : (a.timestamp ? new Date(a.timestamp).getTime() : 0);
   return { ...a, _timeMs: timeMs };
 };
+
+const getSeverityIcon = (severity: SeverityOption) => {
+  switch (severity) {
+    case "CRITICAL":
+      return (<div className="w-6 h-6 text-red-400">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" ><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+      </div>);
+    case "HIGH":
+      return (<div className="w-6 h-6 text-amber-400">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" ><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
+      </div>);
+    case "MEDIUM":
+      return (<div className="w-6 h-6 text-yellow-400">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" ><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+      </div>);
+    case "LOW":
+      return (<div className="w-6 h-6 text-blue-400">
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" ><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+      </div>);
+  }
+}
+
+const trendingUp = () => {
+  return (<div className="w-6 h-6 text-green-400">
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" ><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></svg>
+  </div>);
+}
+
+const trendingDown = () => {
+  return (<div className="w-6 h-6 text-red-400">
+    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" ><path d="M16 17h6v-6"/><path d="m22 17-8.5-8.5-5 5L2 7"/></svg>
+  </div>);
+}
+
+
 
 function oldestMs(list: any[]) { return list.length ? (list.at(-1)?._timeMs ?? 0) : 0 };
 
@@ -97,7 +133,7 @@ function getBaseline(a: any): number { return a.baseline_value ?? a.detectionRes
 function getDeltaPct(a: any) {
   const p = getPrice(a);
   const b = getBaseline(a);
-  return (typeof p === 'number' && typeof b === 'number' && isFinite(b) && b !== 0) ? ((p - b) / b) * 100 : undefined;
+  return (typeof p === 'number' && typeof b === 'number' && isFinite(b) && b !== 0) ? ((p - b) / b) * 100 : 0;
 };
 
 const alertItemGridStyle = {
@@ -303,6 +339,112 @@ function renderAlertItemBanner(a: any) {
   )
 }
 
+function handleQuickOrder(symbol: string, side: 'buy' | 'sell', size: string) {
+  console.log('handleQuickOrder', symbol, side, size)
+  orders.placeMarketOrder(symbol, api.exchange.getAccountInfo(), side, { amount: size, reduceOnly: false })
+}
+
+function renderAlertItemGlass(a: NormalizedAlert) {
+
+  const pct = getDeltaPct(a)
+  const price = getPrice(a)
+
+  return (
+    <antd.Card key={a.id} className={`frosted-glass-card ${a.severity.toLowerCase()} relative overflow-hidden`} style={{ margin: '1.5rem 0', textAlign: 'start' }}>
+      <div className="flex items-center justify-between">
+        {/* Left Section - Severity and Pair */}
+        <div className="flex flex-col gap-2 w-40">
+          <div className="flex items-center gap-2">
+            {getSeverityIcon(a.severity)}
+            <div
+              className={`text-xs font-medium p-1 rounded-sm
+                ${a.severity === "CRITICAL" ? "bg-red-500/20 text-red-300" : ""}
+                ${a.severity === "HIGH" ? "bg-amber-500/20 text-amber-300" : ""}
+                ${a.severity === "MEDIUM" ? "bg-yellow-500/20 text-yellow-300" : ""}
+                ${a.severity === "LOW" ? "bg-blue-500/20 text-blue-300" : ""}
+              `}
+            >
+              {a.severity.toUpperCase()}
+            </div>
+          </div>
+          <h3 className="font-serif text-lg font-bold text-white">
+            <a style={{ cursor: 'pointer' }} onClick={() => api.utils.setActiveSymbol(a.symbol.replace('USDC', '').replace('USDT', '')+'-PERP')}>{a.symbol}</a>
+          </h3>
+        </div>
+
+        {/* Center Section - Price Information */}
+        <div className="flex items-center gap-8">
+          <div className="w-32 text-left">
+            <div className="text-xl font-bold text-white font-sans">{price}</div>
+            <div className="flex items-center gap-2">
+              {pct >= 0 ? (
+                trendingUp()
+              ) : (
+                trendingDown()
+              )}
+              <span
+                className={`font-sans font-semibold ${
+                  pct >= 0 ? "price-positive" : "price-negative"
+                }`}
+              >
+                {pct >= 0 ? "+" : ""}
+                {pct.toFixed(2)}%
+              </span>
+            </div>
+          </div>
+
+          {/* <div className="w-28 text-left">
+            <div className="text-xs text-gray-500 font-sans mb-1">24h Volume</div>
+            <div className="text-sm text-gray-300 font-sans font-medium">{formatVolume(a.volume)}</div>
+          </div> */}
+
+          <div className="w-28 text-left">
+            <div className="text-xs text-gray-500 font-sans mb-1">Time</div>
+            <div className="text-xs text-gray-400 font-sans">{dayjs(a._timeMs).fromNow()}</div>
+          </div>
+        </div>
+
+        {/* Right Section - Action Buttons */}
+        <div className="flex gap-2">
+          <antd.Button
+            onClick={() => handleQuickOrder(a.id, "buy", "1k")}
+            className="action-button !bg-green-600/20 !hover:bg-green-600/30 !border !border-green-500/30 !text-green-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
+            variant='outlined'
+          >
+            1k
+          </antd.Button>
+          <antd.Button
+            onClick={() => handleQuickOrder(a.id, "buy", "100k")}
+            className="action-button !bg-green-600/20 !hover:bg-green-600/30 !border !border-green-500/30 !text-green-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
+            variant="outlined"
+          >
+            100k
+          </antd.Button>
+          <antd.Button
+            onClick={() => handleQuickOrder(a.id, "sell", "1k")}
+            className="action-button !bg-red-600/20 !hover:bg-red-600/30 !border !border-red-500/30 !text-red-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
+            variant="outlined"
+          >
+            1k
+          </antd.Button>
+          <antd.Button
+            onClick={() => handleQuickOrder(a.id, "sell", "100k")}
+            className="action-button !bg-red-600/20 !hover:bg-red-600/30 !border !border-red-500/30 !text-red-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
+            variant="outlined"
+          >
+            100k
+          </antd.Button>
+        </div>
+      </div>
+
+      {/* Spotlight Effect Overlay */}
+      <div className="absolute inset-0 pointer-events-none">
+        <div className="absolute top-0 left-0 w-full h-full bg-gradient-to-br from-violet-500/5 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+      </div>
+    </antd.Card>
+  )
+}
+
 
 const FILTERS_KEY = 'ts_alert_filters';
 const availableMethodOptions = METHOD_OPTIONS.map((m: MethodOption) => ({ value: m, label: methodLabelFromRaw(m) }));
@@ -310,15 +452,40 @@ const availableMethodOptions = METHOD_OPTIONS.map((m: MethodOption) => ({ value:
 const availableSeverities = SEVERITY_OPTIONS;
 const FEED_PREFERRED_QUOTES: string[] = ['USDT', 'USDC'];
 
+function toFeedCandidates(sym: string): string[] {
+  try {
+    if (!sym) return []
+    if (sym.includes('-')) {
+      const [base, quoteRaw] = sym.split('-')
+      const quote = (quoteRaw || '').toUpperCase()
+      if (quote === 'USD') return FEED_PREFERRED_QUOTES.map(q => `${base}${q}`)
+      if (quote === 'USDT' || quote === 'USDC') return [`${base}${quote}`]
+      if (quote === 'PERP') return FEED_PREFERRED_QUOTES.map(q => `${base}${q}`)
+      return [sym]
+    } else {
+      // Contiguous style, pass through
+      return [sym]
+    }
+  } catch { return [sym] }
+}
+
+function expandSymbolsForFeed(symbols: string[]): string[] {
+  const out = new Set<string>()
+  for (const s of symbols || []) for (const f of toFeedCandidates(s)) if (f) out.add(f)
+  return Array.from(out)
+}
+
+const renderers: Record<string, (a: any) => JSX.Element> = {
+  Default: renderAlertItem,
+  Compact: renderAlertItemCompact,
+  Card: renderAlertItemCard,
+  Minimal: renderAlertItemMinimal,
+  Banner: renderAlertItemBanner,
+  Glass: renderAlertItemGlass
+};
+
 const Component = () => {
-  const [layout, setLayout] = React.useState<'Default' | 'Compact' | 'Card' | 'Minimal' | 'Banner'>('Default');
-  const renderers: Record<string, (a: any) => JSX.Element> = {
-    Default: renderAlertItem,
-    Compact: renderAlertItemCompact,
-    Card: renderAlertItemCard,
-    Minimal: renderAlertItemMinimal,
-    Banner: renderAlertItemBanner,
-  };
+  const [layout, setLayout] = React.useState<'Default' | 'Compact' | 'Card' | 'Minimal' | 'Banner' | 'Glass'>('Default');
 
   const [websocketUrl, setWebsocketUrl] = React.useState<string>('127.0.0.1:3001/alerts');
   const [wsFullUrl, setWsFullUrl] = React.useState<string>(`${scheme}://${websocketUrl}`);
@@ -386,29 +553,6 @@ const Component = () => {
 
   // Symbol normalization: map market symbols to backend feed symbols (Binance-style)
 
-  function toFeedCandidates(sym: string): string[] {
-    try {
-      if (!sym) return []
-      if (sym.includes('-')) {
-        const [base, quoteRaw] = sym.split('-')
-        const quote = (quoteRaw || '').toUpperCase()
-        if (quote === 'USD') return FEED_PREFERRED_QUOTES.map(q => `${base}${q}`)
-        if (quote === 'USDT' || quote === 'USDC') return [`${base}${quote}`]
-        if (quote === 'PERP') return FEED_PREFERRED_QUOTES.map(q => `${base}${q}`)
-        return [sym]
-      } else {
-        // Contiguous style, pass through
-        return [sym]
-      }
-    } catch { return [sym] }
-  }
-
-  function expandSymbolsForFeed(symbols: string[]): string[] {
-    const out = new Set<string>()
-    for (const s of symbols || []) for (const f of toFeedCandidates(s)) if (f) out.add(f)
-    return Array.from(out)
-  }
-
   // Apply filters
   const filteredAlerts = React.useMemo(() => {
     return alerts.filter(a => {
@@ -435,7 +579,7 @@ const Component = () => {
     }
     if (selectedMethods.length) qp.set('methods', selectedMethods.join(','))
     if (selectedSeverities.length) qp.set('severities', selectedSeverities.join(','))
-    return qp
+    return qp;
   }
 
   function sendWsFilters(ws: WebSocket | null) {
@@ -537,7 +681,7 @@ const Component = () => {
 
 
   return (
-    <antd.Flex gap="middle" style={{ maxHeight: '100vh', width: '100%', padding: '1em', backgroundColor: "#00000000" }}>
+    <antd.Flex className="min-h-screen grainy-dark-texture p-6" gap="middle" style={{ minHeight: '100vh', width: '100%', padding: '1em', backgroundColor: "#000000" }}>
 
       {/* Filters Modal */}
       <antd.Modal
@@ -629,6 +773,7 @@ const Component = () => {
               { value: 'Card', label: 'Card' },
               { value: 'Minimal', label: 'Minimal' },
               { value: 'Banner', label: 'Banner' },
+              { value: 'Glass', label: 'Glass' }
             ]} />
             <antd.Button onClick={() => setFilterOpen(true)} icon={<icons.FilterOutlined />}>Filter</antd.Button>
             <antd.Button onClick={loadMore}>Load older</antd.Button>
@@ -636,7 +781,7 @@ const Component = () => {
         </antd.Layout.Header>
         <antd.Layout.Content style={contentStyle}>
           <antd.Row style={{ height: 'calc(100% - 30px)' }}>
-            <antd.Col style={{ overflow: 'auto' }}>
+            <antd.Col style={{ overflow: 'auto', padding: '0 2em' }}>
               <antd.List className="alert-list">
                 {filteredAlerts.map(a => (renderers[layout] || renderAlertItem)(a))}
               </antd.List>

@@ -5,6 +5,7 @@ import { expandSymbolsForFeed } from '@/realtime/exchangeInfoCache';
 // Register GET /alerts endpoint
 // Query params: symbol, severity, top_method, limit, since, until (ms epoch)
 export function registerAlertsHttp(app: uWS.TemplatedApp, influx: InfluxDBClient) {
+  console.log('[HTTP] Registering /alerts endpoint');
   app.get('/alerts', (res, req) => {
     // uWS requires either responding synchronously or attaching an abort handler
     let aborted = false;

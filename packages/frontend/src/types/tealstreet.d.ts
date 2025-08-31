@@ -39,6 +39,7 @@ declare global {
     // - useAccountNames
     // - useSymbols
     exchange: {
+      getAccountInfo: (accountName?: string) => any
       getBalance: (accountName: string) => Balance
       getCombinedBalance: (accountNames?: string[]) => any
       getPositions: (params?: { symbol?: string; account?: string }) => Position[]

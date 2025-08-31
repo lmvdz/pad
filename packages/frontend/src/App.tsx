@@ -1,8 +1,11 @@
 import TealstreetPage from '@/tealstreet-iterator/page'
+import { ConfigProvider } from 'antd'
 
 function App() {
   return (
-    <TealstreetPage />
+    <ConfigProvider theme={{hashed: false}}>
+      <TealstreetPage />
+    </ConfigProvider>
   )
 }
 

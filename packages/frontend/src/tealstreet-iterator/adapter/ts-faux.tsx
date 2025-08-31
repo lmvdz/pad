@@ -34,13 +34,13 @@ const fauxApi = {
   },
   orders: {
     placeMarketOrder: async () => {
-      console.log('faux: Market order placed')
+      toast.info('faux: Market order placed')
     },
     placeLimitOrder: async () => {
-      console.log('faux: Limit order placed')
+      toast.info('faux: Limit order placed')
     },
     closePosition: async () => {
-      console.log('faux: Position closed')
+      toast.info('faux: Position closed')
     },
   },
   components: {

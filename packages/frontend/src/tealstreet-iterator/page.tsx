@@ -3,6 +3,8 @@ import TealstreetComponent from '@/tealstreet-iterator/adapter/wrapper'
 
 export default function TealstreetPage() {
   return (
-    <TealstreetComponent />
+    <div className="dark">
+      <TealstreetComponent />
+    </div>
   )
 }
