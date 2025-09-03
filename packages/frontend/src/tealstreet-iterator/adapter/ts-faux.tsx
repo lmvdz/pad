@@ -31,6 +31,12 @@ const fauxApi = {
         return Math.round(value * Math.pow(10, precision)) / Math.pow(10, precision)
       },
     },
+    convertSymbol: (symbol: string, fromExchange: string, toExchange: string) => {
+      return symbol.replace('USDT', '').replace('USDC', '').replace('USD', '') + '-PERP'
+    },
+    convertSymbolPure: (symbol: string, fromExchange: string, toExchange: string) => {
+      return symbol.replace('USDT', '').replace('USDC', '').replace('USD', '') + '-PERP'
+    }
   },
   orders: {
     placeMarketOrder: async () => {

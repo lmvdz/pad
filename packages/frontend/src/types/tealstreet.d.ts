@@ -193,6 +193,8 @@ declare global {
       convertBaseToNative: (baseSize: number, symbol: string, accountName: string, price?: number) => number
       convertNativeToNotional: (nativeSize: number, symbol: string, accountName: string, price?: number) => number
       convertNativeToBase: (nativeSize: number, symbol: string, accountName: string, price?: number) => number
+      convertSymbolPure: (symbol: string, fromExchange: string, toExchange: string) => string
+      convertSymbol: (symbol: string, fromExchange: string, toExchange: string) => string
 
       // Misc
       uuid: () => string

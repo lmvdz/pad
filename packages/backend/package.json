@@ -12,7 +12,7 @@
     "analytics": "tsx src/run-analytics.ts",
     "ws:serve": "tsx src/realtime/run-ws-smoke-loop.ts",
     "ws:smoke": "tsx src/realtime/run-ws-smoke.ts",
-    "ws:alerts": "tsx src/realtime/run-alert-ws.ts",
+    "ws:alerts": "export UWS_HTTP_MAX_HEADERS_SIZE=16384 && tsx src/realtime/run-alert-ws.ts",
     "test:realtime": "tsx src/tests/realtime_nats_ws.test.ts",
     "test:anomaly": "tsx src/tests/anomalyDetector.test.ts",
     "test:integration": "tsx src/tests/integration.test.ts",

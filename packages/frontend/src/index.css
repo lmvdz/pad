@@ -262,10 +262,10 @@
 
 .frosted-glass-card {
   --border-width: 1px;
-  border-radius: 1rem;
+  border-radius: 1rem !important;
   position: relative;
   background: hsl(from var(--surface-1) h s l / 0.2);
-  border-color: rgba(0,0,0,0);
+  border-color: rgba(0,0,0,0) !important;
 }
 
 .frosted-glass-card::before {
@@ -274,7 +274,7 @@
   z-index: -1;
   inset: 0;
   border-radius: inherit;
-  border: var(--border-width) solid transparent;
+  border: var(--border-width) solid transparent !important;
   background: linear-gradient(
     var(--border-1),
     var(--border-2)

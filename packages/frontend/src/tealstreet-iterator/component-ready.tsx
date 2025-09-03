@@ -33,7 +33,7 @@ const layoutStyle: React.CSSProperties = {
   backgroundColor: '#0000'
 };
 
-const scheme = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss' : 'ws';
+const scheme = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'ws' : 'ws';
 
 type Alert = {
   id: string;
@@ -94,7 +94,7 @@ const trendingDown = () => {
 
 
 
-function oldestMs(list: any[]) { return list.length ? (list.at(-1)?._timeMs ?? 0) : 0 };
+function oldestMs(list: any[]) { return list.length ? (list[list.length-1]?._timeMs ?? 0) : 0 };
 
 const METHOD_OPTIONS = ['PERCENTAGE_CHANGE', 'Z_SCORE', 'MOVING_AVERAGE_DEVIATION', 'SHORT_HORIZON_SPIKE'] as const satisfies ReadonlyArray<string>;
 type MethodOption = (typeof METHOD_OPTIONS)[number];
@@ -261,19 +261,14 @@ function renderAlertItemMinimal(a: any) {
 // Banner-style List Item layout
 function renderAlertItemBanner(a: any) {
   const pct = getDeltaPct(a)
-  const price = getPrice(a)
-  const base = getBaseline(a)
-  const method = getTopMethod(a)
+
   const sev = a.severity
   const color = severityColor(sev)
 
   const isUp = typeof pct === 'number' && pct > 0
   const isDown = typeof pct === 'number' && pct < 0
   const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : '#d9d9d9'
-  const accent = isUp ? '#00C853' : isDown ? '#F44336' : '#7c7c7c'
-  const tileBg = isUp ? 'rgba(0,200,83,0.10)' : isDown ? 'rgba(244,67,54,0.10)' : 'rgba(255,255,255,0.04)'
 
-  const fmt = (v: any, d = 5) => (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '-'
 
   // Rough "past X seconds" text from alert time
   const now = Date.now()
@@ -339,15 +334,18 @@ function renderAlertItemBanner(a: any) {
   )
 }
 
-function handleQuickOrder(symbol: string, side: 'buy' | 'sell', size: string) {
+function handleQuickOrder(symbol: string, side: 'buy' | 'sell', size: number) {
   console.log('handleQuickOrder', symbol, side, size)
-  orders.placeMarketOrder(symbol, api.exchange.getAccountInfo(), side, { amount: size, reduceOnly: false })
+  // convert the symbol to the hyperliquid symbol
+  orders.placeMarketOrder(symbol, 'hyperliquid', side, { amount: size, reduceOnly: false })
 }
 
 function renderAlertItemGlass(a: NormalizedAlert) {
 
   const pct = getDeltaPct(a)
   const price = getPrice(a)
+
+  const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
 
   return (
     <antd.Card key={a.id} className={`frosted-glass-card ${a.severity.toLowerCase()} relative overflow-hidden`} style={{ margin: '1.5rem 0', textAlign: 'start' }}>
@@ -368,7 +366,7 @@ function renderAlertItemGlass(a: NormalizedAlert) {
             </div>
           </div>
           <h3 className="font-serif text-lg font-bold text-white">
-            <a style={{ cursor: 'pointer' }} onClick={() => api.utils.setActiveSymbol(a.symbol.replace('USDC', '').replace('USDT', '')+'-PERP')}>{a.symbol}</a>
+            <a style={{ cursor: 'pointer' }} onClick={() => api.utils.setActiveSymbol(hyperliquidSymbol)}>{hyperliquidSymbol}</a>
           </h3>
         </div>
 
@@ -407,28 +405,28 @@ function renderAlertItemGlass(a: NormalizedAlert) {
         {/* Right Section - Action Buttons */}
         <div className="flex gap-2">
           <antd.Button
-            onClick={() => handleQuickOrder(a.id, "buy", "1k")}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "buy", 1)}
             className="action-button !bg-green-600/20 !hover:bg-green-600/30 !border !border-green-500/30 !text-green-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant='outlined'
           >
             1k
           </antd.Button>
           <antd.Button
-            onClick={() => handleQuickOrder(a.id, "buy", "100k")}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "buy", 1)}
             className="action-button !bg-green-600/20 !hover:bg-green-600/30 !border !border-green-500/30 !text-green-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant="outlined"
           >
             100k
           </antd.Button>
           <antd.Button
-            onClick={() => handleQuickOrder(a.id, "sell", "1k")}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "sell", 1)}
             className="action-button !bg-red-600/20 !hover:bg-red-600/30 !border !border-red-500/30 !text-red-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant="outlined"
           >
             1k
           </antd.Button>
           <antd.Button
-            onClick={() => handleQuickOrder(a.id, "sell", "100k")}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "sell", 1)}
             className="action-button !bg-red-600/20 !hover:bg-red-600/30 !border !border-red-500/30 !text-red-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant="outlined"
           >
@@ -494,6 +492,14 @@ const Component = () => {
   const [websocket, setWebsocket] = React.useState<WebSocket | null>(null);
   const [alerts, setAlerts] = React.useState<NormalizedAlert[]>([]);
 
+
+  // Periodic re-render to refresh relative "from now" timestamps
+  const [, forceRerender] = React.useReducer((x: number) => x + 1, 0)
+  React.useEffect(() => {
+    const id = setInterval(() => forceRerender(), 3000) // update every 30s
+    return () => clearInterval(id)
+  }, [forceRerender])
+
   // Filters state
   const [filterOpen, setFilterOpen] = React.useState(false);
   const [selectedSymbols, setSelectedSymbols] = React.useState<string[]>([]);
@@ -541,11 +547,11 @@ const Component = () => {
   const availableSymbols = React.useMemo(() => {
     try {
       const mkts = api.exchange?.getMarkets?.()
-      if (!mkts.length) return Array.from(new Set(alerts.map(x => x.symbol).filter(Boolean))) as string[]
-      const mktSymbols = new Set((mkts as any[]).map((m: any) => m.symbol).filter(Boolean))
-      const alertSymbols = new Set(alerts.map(a => a.symbol).filter(Boolean))
-      const usable = mktSymbols.size ? Array.from([...alertSymbols].filter(s => mktSymbols.has(s))) : Array.from(alertSymbols)
-      return usable
+      const mktSymbols = Array.from(new Set(mkts.map(x => x.symbol))) as string[]
+      if (mktSymbols.length) {
+        setSelectedSymbols(mktSymbols)
+      }
+      return mktSymbols
     } catch {
       return Array.from(new Set(alerts.map(a => a.symbol).filter(Boolean))) as string[]
     }
@@ -556,8 +562,7 @@ const Component = () => {
   // Apply filters
   const filteredAlerts = React.useMemo(() => {
     return alerts.filter(a => {
-
-      const symOk = selectedSymbols.length === 0 || selectedSymbols.includes(a.symbol)
+      const symOk = selectedSymbols.length === 0 || expandSymbolsForFeed(selectedSymbols).includes(a.symbol)
       const methodOk = selectedMethods.length === 0 || selectedMethods.includes(getTopMethodRaw(a))
       const sevOk = selectedSeverities.length === 0 || selectedSeverities.includes(a.severity)
       return symOk && methodOk && sevOk
@@ -587,7 +592,7 @@ const Component = () => {
     const msg = {
       type: websocket ? 'update_filters' : 'subscribe',
       filters: {
-        symbols: selectedSymbols,
+        symbols: expandSymbolsForFeed(selectedSymbols),
         methods: selectedMethods,
         severities: selectedSeverities,
       }
@@ -603,7 +608,7 @@ const Component = () => {
       const maxTs = Math.max(...normalized.map((x: any) => x._timeMs || 0))
       if (maxTs > (lastTsRef.current || 0)) lastTsRef.current = maxTs
     }
-    setAlerts(prev => {
+    setAlerts((prev: NormalizedAlert[]) => {
       const byId = new Map(prev.map(x => [x.id, x]))
       for (const it of normalized) if (!byId.has(it.id)) byId.set(it.id, it)
       return Array.from(byId.values())
@@ -652,7 +657,7 @@ const Component = () => {
         if (msg?.type === 'welcome' || msg?.type === 'subscribed') return
         const item = normalizeAlert(msg)
         if (item?._timeMs && item._timeMs > lastTsRef.current) lastTsRef.current = item._timeMs
-        setAlerts(prev => {
+        setAlerts((prev: NormalizedAlert[]) => {
           const seen = new Set(prev.map(x => x.id))
           if (seen.has(item.id)) return prev
           const next = [item, ...prev]
