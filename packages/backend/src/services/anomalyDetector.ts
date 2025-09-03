@@ -55,9 +55,14 @@ class SpikeBuffer {
 export class AnomalyDetector {
   private config: AnomalyDetectionConfig;
   private spikeBuffer?: SpikeBuffer;
+  // NOTE: AdaptiveThresholdManager and MarketRegimeDetector temporarily disabled until fully implemented
+  // private adaptiveThresholdManager: AdaptiveThresholdManager;
+  // private regimeDetector: MarketRegimeDetector;
 
   constructor(config: AnomalyDetectionConfig) {
     this.config = config;
+    // this.adaptiveThresholdManager = new AdaptiveThresholdManager(config);
+    // this.regimeDetector = new MarketRegimeDetector();
     // Initialize spike buffer if configured
     if (this.config.shortSpikeWindowSeconds && this.config.spikeCooldownSeconds) {
       this.spikeBuffer = new SpikeBuffer(this.config.shortSpikeWindowSeconds, this.config.spikeCooldownSeconds);

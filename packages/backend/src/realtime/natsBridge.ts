@@ -1,6 +1,9 @@
 import { connect, NatsConnection, StringCodec, Subscription } from 'nats';
 import { alertBus } from '@/realtime/alertBus';
+import { marketBus } from '@/realtime/marketBus';
 import { AnomalyAlert } from '@/types';
+import type { MarketWideAnomalyResult } from '@/services/marketWideDetector';
+import type { SectorAnomalyResult } from '@/services/sectorAnalyzer';
 
 const sc = StringCodec();
 
@@ -31,7 +34,7 @@ export class NatsBridge {
       console.log(`[NATS] Connected as ${this.opts.name} to ${this.opts.url}`);
 
       if (this.mode === 'publisher') {
-        // Bridge: alertBus -> NATS
+        // Bridge: alertBus -> NATS (per-symbol alerts)
         alertBus.onAlert((alert: AnomalyAlert) => {
           try {
             const msg = JSON.stringify(alert);
@@ -52,6 +55,20 @@ export class NatsBridge {
             this.nc!.publish(`${this.opts.subject}.${topMethod}`, sc.encode(msg));
           } catch (e) {
             console.error('[NATS] publish error:', (e as any)?.message || e);
+          }
+        });
+
+        // Bridge: marketBus -> NATS (market-wide & sector anomalies)
+        marketBus.onMarket((anom: MarketWideAnomalyResult | SectorAnomalyResult) => {
+          try {
+            const base = `${this.opts.subject.replace(/\.v\d+$/, '')}.market.v1`;
+            const msg = JSON.stringify(anom);
+            this.nc!.publish(base, sc.encode(msg));
+            // Publish by type for filtering
+            const type = (anom as any)?.type || 'UNKNOWN';
+            this.nc!.publish(`${base}.${type}`, sc.encode(msg));
+          } catch (e) {
+            console.error('[NATS] market publish error:', (e as any)?.message || e);
           }
         });
       } else {

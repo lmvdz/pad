@@ -5,6 +5,9 @@ import { AnomalyService } from '@/services/anomalyService';
 import { ProcessedMarkPriceData } from '@/types';
 import { startAlertWSServer } from '@/realtime/wsServer';
 import { startNatsPublisher } from '@/realtime/natsBridge';
+import { CoinCategoryManager } from '@/services/coinCategoryManager';
+import { SectorAnalyzer } from '@/services/sectorAnalyzer';
+import { MarketAnalysisService } from '@/services/marketAnalysisService';
 
 // Load env: base .env, then optional mode overlay via --mode
 const argv = process.argv.slice(2);
@@ -66,6 +69,39 @@ const client = new InfluxDBClient({ host: url, token, database });
 const anomalyConfig = getAnomalyConfig();
 const anomalyService = new AnomalyService(client, anomalyConfig);
 
+// Feature flag for category resolution
+const CATEGORY_ENABLED = (process.env.ANALYTICS_CATEGORY_ENABLED || '0') === '1';
+const CATEGORY_STALE_HOURS = parseInt(process.env.ANALYTICS_CATEGORY_STALE_HOURS || '24', 10);
+const CATEGORY_REFRESH_CONCURRENCY = parseInt(process.env.ANALYTICS_CATEGORY_REFRESH_CONCURRENCY || '1', 10);
+
+const categoryManager = CATEGORY_ENABLED ? new CoinCategoryManager(client, {
+  staleHours: CATEGORY_STALE_HOURS,
+  maxConcurrent: CATEGORY_REFRESH_CONCURRENCY,
+}) : null;
+
+// Throttle background category refresh triggers per symbol
+const lastCategoryTrigger = new Map<string, number>();
+const CATEGORY_TRIGGER_COOLDOWN_MS = parseInt(process.env.ANALYTICS_CATEGORY_TRIGGER_COOLDOWN_MS || '60000', 10);
+
+// Sector analyzer flags
+const SECTOR_ENABLED = (process.env.ANALYTICS_SECTOR_ENABLED || '0') === '1';
+const SECTOR_DEV_THRESHOLD = parseFloat(process.env.ANALYTICS_SECTOR_DEVIATION_THRESHOLD || '0.05');
+const SECTOR_EMA_ALPHA = parseFloat(process.env.ANALYTICS_SECTOR_EMA_ALPHA || '0.1');
+const SECTOR_MAX_SYMBOLS = parseInt(process.env.ANALYTICS_SECTOR_MAX_SYMBOLS || '50', 10);
+
+const sectorAnalyzer = (SECTOR_ENABLED && CATEGORY_ENABLED && categoryManager)
+  ? new SectorAnalyzer(categoryManager, { deviationThreshold: SECTOR_DEV_THRESHOLD, alpha: SECTOR_EMA_ALPHA, maxSymbols: SECTOR_MAX_SYMBOLS })
+  : null;
+
+const marketWideDetector = new (await import('@/services/marketWideDetector')).MarketWideAnomalyDetector();
+
+const marketAnalysis = new MarketAnalysisService(
+  marketWideDetector,
+  sectorAnalyzer,
+  { enableMarketWide: true, enableSector: SECTOR_ENABLED && CATEGORY_ENABLED, sectorCadenceMs: 3000 }
+);
+
+
 // Optionally start the alert WebSocket server (default on)
 if ((process.env.UWS_ENABLED || '1') === '1') {
   startAlertWSServer();
@@ -75,6 +111,10 @@ if ((process.env.UWS_ENABLED || '1') === '1') {
 if ((process.env.NATS_PUBLISH_ENABLED || '1') === '1') {
   startNatsPublisher();
 }
+
+// Market anomalies storage flag
+const MARKET_STORE_ENABLED = (process.env.MARKET_STORE_ENABLED || '0') === '1';
+const MARKET_MEASUREMENT = process.env.MARKET_MEASUREMENT || 'market_anomalies';
 
 console.log('🚀 Starting analytics-only process (polling Influx)');
 console.log('🔧 Config:', JSON.stringify({
@@ -134,6 +174,9 @@ function toProcessed(row: any): ProcessedMarkPriceData | null {
 // Log row count per poll
 console.log(`⏱️ Polling last ${LOOKBACK_SECONDS}s (limit ${FETCH_LIMIT}) for symbols: ${SYMBOLS.length ? SYMBOLS.join(',') : 'ALL'}`);
 
+// Simple accumulator for market-wide analysis input
+const currentBatch = new Map<string, ProcessedMarkPriceData>();
+
 async function pollOnce() {
   const sql = buildQuery();
   const iter: any = client.query(sql);
@@ -158,6 +201,10 @@ async function pollOnce() {
     if (!p) continue;
     const key = p.symbol;
     const ts = p.timestamp.getTime();
+
+    // Accumulate latest per symbol for market-wide/sector analysis
+    const prev = currentBatch.get(key)
+    if (!prev || prev.timestamp.getTime() <= ts) currentBatch.set(key, p)
     const last = lastSeen.get(key) || 0;
     if (ts <= last) continue;
     const alert = await anomalyService.processForAnomalies(p);
@@ -178,6 +225,17 @@ async function pollOnce() {
       if (PRINT_ALERTS && printed < MAX_ALERTS_PER_POLL && sevOrd >= minOrd) {
         console.log(`🚨 Alert: ${alert.symbol} ${alert.severity} — ${top?.method || ''} score=${(top?.score ?? 0).toFixed(4)} thr=${top?.threshold} @ ${alert.timestamp.toISOString()} — ${top?.message || alert.message}`);
         printed++;
+      }
+
+      // Optionally trigger background category freshness check (throttled)
+      if (CATEGORY_ENABLED && categoryManager) {
+        const last = lastCategoryTrigger.get(alert.symbol) || 0;
+        const now = Date.now();
+        if (now - last >= CATEGORY_TRIGGER_COOLDOWN_MS) {
+          lastCategoryTrigger.set(alert.symbol, now);
+          // Fire and forget; manager enqueues refresh if stale/absent
+          categoryManager.resolveCategoriesForSymbol(alert.symbol).catch(() => {});
+        }
       }
 
       // (aggregate printing moved to end-of-poll)
@@ -231,6 +289,42 @@ async function pollOnce() {
 
     aggLastPrint = nowAgg;
   }
+
+  // Run market-wide analysis on the accumulated latest-per-symbol snapshot
+  try {
+    const analysis = await marketAnalysis.analyze(new Map(currentBatch))
+    const { marketBus } = await import('@/realtime/marketBus');
+    // Persist market anomalies to Influx (optional)
+    if (MARKET_STORE_ENABLED && (analysis.marketWide.length || analysis.sector.length)) {
+      const lines: string[] = []
+      const ts = Date.now() * 1_000_000
+      for (const a of analysis.marketWide) {
+        if (a.type === 'MARKET_STRESS') {
+          const metric = a.metric
+          const sev = a.severity
+          const val = a.value
+          lines.push(`${MARKET_MEASUREMENT},type=${a.type},metric=${metric},severity=${sev} value=${val} ${ts}`)
+        } else if (a.type === 'SYNCHRONIZED_MOVEMENT') {
+          const dir = a.direction
+          const ratio = a.synchronizationRatio
+          const cnt = a.affectedSymbols
+          const sev = a.severity
+          lines.push(`${MARKET_MEASUREMENT},type=${a.type},direction=${dir},severity=${sev} synchronization_ratio=${ratio},affected_count=${cnt} ${ts}`)
+        }
+      }
+      for (const s of analysis.sector) {
+        const sev = s.severity
+        const sector = s.sector.replace(/[,\s]/g, '_')
+        lines.push(`${MARKET_MEASUREMENT},type=${s.type},sector=${sector},severity=${sev} deviation=${s.deviation},performance=${s.performance},affected_count=${s.affectedSymbols.length} ${ts}`)
+      }
+      if (lines.length) {
+        try { await client.write(lines.join('\n')) } catch (e) { console.warn('[MARKET_STORE] write failed:', (e as any)?.message || e) }
+      }
+    }
+
+    for (const a of analysis.marketWide) marketBus.emitMarket(a);
+    for (const s of analysis.sector) marketBus.emitMarket(s);
+  } catch {}
 }
 
 async function loop() {

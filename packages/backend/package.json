@@ -10,6 +10,7 @@
     "start:nats": "tsx src/scripts/start-nats.ts",
     "ingestion": "tsx src/run-ingestion.ts",
     "analytics": "tsx src/run-analytics.ts",
+    "market:consumer": "tsx src/realtime/run-market-consumer.ts",
     "ws:serve": "tsx src/realtime/run-ws-smoke-loop.ts",
     "ws:smoke": "tsx src/realtime/run-ws-smoke.ts",
     "ws:alerts": "export UWS_HTTP_MAX_HEADERS_SIZE=16384 && tsx src/realtime/run-alert-ws.ts",

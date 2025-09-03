@@ -23,7 +23,7 @@ export interface ProcessedMarkPriceData {
   // Tags (metadata)
   symbol: string;
   event_type: string;
-  
+
   // Fields (measured values)
   mark_price: number;
   index_price: number;
@@ -184,4 +184,50 @@ export interface AnomalyAlert {
   rawData: ProcessedMarkPriceData;
   timestamp: Date;
   message: string;
+}
+
+
+/**
+ * Adaptive/Regime types (backlog - behind feature flag)
+ */
+export enum MarketRegime {
+  LOW_VOLATILITY = 'LOW_VOLATILITY',
+  MEDIUM_VOLATILITY = 'MEDIUM_VOLATILITY',
+  HIGH_VOLATILITY = 'HIGH_VOLATILITY',
+  BULL = 'BULL',
+  BEAR = 'BEAR',
+  BULL_VOLATILE = 'BULL_VOLATILE',
+  BEAR_VOLATILE = 'BEAR_VOLATILE'
+}
+
+export enum TrendDirection {
+  UP = 'UP',
+  DOWN = 'DOWN',
+  FLAT = 'FLAT'
+}
+
+export interface PriceDataWindow {
+  // Minimal window representation for regime/trend calculations
+  // Ordered ascending by time
+  points: Array<{ t: number; p: number }>; // epoch ms, price
+}
+
+export interface VolatilityMetrics {
+  rollingStdDev: number;
+  rollingMean: number;
+  windowSize: number; // number of points considered
+}
+
+export interface ThresholdMultipliers {
+  zScore: number;
+  percentageChange: number;
+  movingAverageDeviation: number;
+}
+
+export interface AdaptiveThresholds {
+  zScoreThreshold: number;
+  percentageChangeThreshold: number;
+  movingAverageDeviationThreshold: number;
+  regime: MarketRegime;
+  volatilityScore: number;
 }

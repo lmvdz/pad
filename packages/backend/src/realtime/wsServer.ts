@@ -109,11 +109,17 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
   // Optional method-specific subpaths: /<path>/<METHOD>
   const methodPaths = opts.extraMethodPaths || [];
 
+  // Market-wide types (WS: /<path>/market and /<path>/market/<TYPE>)
+  const marketTypes = ['SYNCHRONIZED_MOVEMENT','MARKET_STRESS','SECTOR_ANOMALY'] as const;
+  const marketBasePath = `${path}/market`;
+
   // If NATS is configured, subscribe to base subject and per-method `${subject}.<METHOD>`
   let nc: NatsConnection | null = null;
   const sc = StringCodec();
   const methodSubs: Subscription[] = [];
   let baseSub: Subscription | null = null;
+  const marketSubs: Subscription[] = [];
+  let marketBaseSub: Subscription | null = null;
 
   if (opts.nats) {
     const natsUrl = opts.nats.url || process.env.NATS_URL || 'nats://127.0.0.1:4222';
@@ -152,6 +158,35 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
           }
         })().catch(() => {});
       }
+
+      // Market: base and typed subjects -> WS /market and /market/<TYPE>
+      const marketBase = `${baseSubject.replace(/\.v\d+$/, '')}.market.v1`;
+      marketBaseSub = nc.subscribe(marketBase);
+      (async () => {
+        for await (const msg of marketBaseSub!) {
+          try {
+            const payload = sc.decode(msg.data);
+            const set = socketsByPath.get(marketBasePath);
+            if (set) for (const ws of set) { try { ws.send(payload); } catch {} }
+          } catch {}
+        }
+      })().catch(() => {});
+
+      for (const t of marketTypes) {
+        const subject = `${marketBase}.${t}`;
+        const sub = nc.subscribe(subject);
+        marketSubs.push(sub);
+        const wsPath = `${marketBasePath}/${t}`;
+        (async () => {
+          for await (const msg of sub) {
+            try {
+              const payload = sc.decode(msg.data);
+              const set = socketsByPath.get(wsPath);
+              if (set) for (const ws of set) { try { ws.send(payload); } catch {} }
+            } catch {}
+          }
+        })().catch(() => {});
+      }
     }).catch(e => console.warn('[WS NATS] connect failed:', (e as any)?.message || e));
   }
 
@@ -159,6 +194,27 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
     const sub = `${path}/${m}`;
     app.ws(sub, {
       compression: uWS.SHARED_COMPRESSOR,
+  // WS paths for market base and types
+  app.ws(marketBasePath, {
+    compression: uWS.SHARED_COMPRESSOR,
+    maxPayloadLength: 16 * 1024,
+    idleTimeout: 60,
+    open: (ws) => { ensure(marketBasePath).add(ws); ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: marketBasePath })); },
+    message: () => {},
+    close: (ws) => { ensure(marketBasePath).delete(ws); }
+  })
+  for (const t of marketTypes) {
+    const subPath = `${marketBasePath}/${t}`
+    app.ws(subPath, {
+      compression: uWS.SHARED_COMPRESSOR,
+      maxPayloadLength: 16 * 1024,
+      idleTimeout: 60,
+      open: (ws) => { ensure(subPath).add(ws); ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: subPath })); },
+      message: () => {},
+      close: (ws) => { ensure(subPath).delete(ws); }
+    })
+  }
+
       maxPayloadLength: 16 * 1024,
       idleTimeout: 60,
       open: (ws) => {

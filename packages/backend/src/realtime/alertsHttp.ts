@@ -1,10 +1,17 @@
 import uWS from 'uWebSockets.js';
 import { InfluxDBClient } from '@influxdata/influxdb3-client';
 import { expandSymbolsForFeed } from '@/realtime/exchangeInfoCache';
+import { getMarketSnapshot, startMarketStateNatsBridge } from '@/realtime/marketState'
 
 // Register GET /alerts endpoint
 // Query params: symbol, severity, top_method, limit, since, until (ms epoch)
 export function registerAlertsHttp(app: uWS.TemplatedApp, influx: InfluxDBClient) {
+  // Start market state bridge (lazy init once)
+  let marketBridgeStarted = false;
+  function ensureMarketBridge() {
+    if (!marketBridgeStarted) { startMarketStateNatsBridge().catch(()=>{}); marketBridgeStarted = true; }
+  }
+
   console.log('[HTTP] Registering /alerts endpoint');
   app.get('/alerts', (res, req) => {
     // uWS requires either responding synchronously or attaching an abort handler
@@ -103,6 +110,27 @@ export function registerAlertsHttp(app: uWS.TemplatedApp, influx: InfluxDBClient
         });
       } catch (e) {
         if (aborted) return;
+
+  console.log('[HTTP] Registering /market endpoint');
+  app.get('/market', (res, req) => {
+    let aborted = false;
+    res.onAborted(() => { aborted = true; });
+    // ensure background NATS bridge is running
+    if (!marketBridgeStarted) { try { startMarketStateNatsBridge().catch(()=>{}); marketBridgeStarted = true; } catch {} }
+
+    const params = new URLSearchParams(req.getQuery() || '');
+    const limit = Math.max(1, Math.min(500, parseInt(params.get('limit') || '50', 10)));
+    const snapshot = getMarketSnapshot({ limit });
+
+    if (aborted) return;
+    const body = JSON.stringify(snapshot);
+    res.cork(() => {
+      res.writeHeader('Content-Type', 'application/json');
+      res.writeHeader('Access-Control-Allow-Origin', '*');
+      res.end(body);
+    });
+  });
+
         res.cork(() => {
           res.writeStatus('500 Internal Server Error');
           res.writeHeader('Content-Type', 'application/json');
