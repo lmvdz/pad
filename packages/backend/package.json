@@ -5,7 +5,8 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "start:influx": "influxdb3 serve --object-store memory --node-id=node0 --http-bind=0.0.0.0:8181 > /dev/null 2>&1 &",
+    "dev": "concurrently \"pnpm start:influx\" \"pnpm start:nats\" \"pnpm ingestion\" \"pnpm analytics\" \"pnpm ws:alerts\"",
+    "start:influx": "influxdb3 serve --without-auth --object-store memory --node-id=node0 --http-bind=0.0.0.0:8181 > /dev/null 2>&1 &",
     "create-influx-token": "influxdb3 create token --admin",
     "start:nats": "tsx src/scripts/start-nats.ts",
     "ingestion": "tsx src/run-ingestion.ts",
@@ -32,6 +33,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^24.3.0",
     "@types/ws": "^8.18.1",
+    "concurrently": "^9.2.1",
     "jest": "^30.1.1",
     "jest-resolve": "^30.1.0",
     "ts-jest": "^29.4.1",

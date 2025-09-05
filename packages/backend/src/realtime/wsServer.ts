@@ -194,27 +194,6 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
     const sub = `${path}/${m}`;
     app.ws(sub, {
       compression: uWS.SHARED_COMPRESSOR,
-  // WS paths for market base and types
-  app.ws(marketBasePath, {
-    compression: uWS.SHARED_COMPRESSOR,
-    maxPayloadLength: 16 * 1024,
-    idleTimeout: 60,
-    open: (ws) => { ensure(marketBasePath).add(ws); ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: marketBasePath })); },
-    message: () => {},
-    close: (ws) => { ensure(marketBasePath).delete(ws); }
-  })
-  for (const t of marketTypes) {
-    const subPath = `${marketBasePath}/${t}`
-    app.ws(subPath, {
-      compression: uWS.SHARED_COMPRESSOR,
-      maxPayloadLength: 16 * 1024,
-      idleTimeout: 60,
-      open: (ws) => { ensure(subPath).add(ws); ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: subPath })); },
-      message: () => {},
-      close: (ws) => { ensure(subPath).delete(ws); }
-    })
-  }
-
       maxPayloadLength: 16 * 1024,
       idleTimeout: 60,
       open: (ws) => {
@@ -249,6 +228,27 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
         ensure(sub).delete(ws);
       }
     });
+  }
+
+  // WS paths for market base and types
+  app.ws(marketBasePath, {
+    compression: uWS.SHARED_COMPRESSOR,
+    maxPayloadLength: 16 * 1024,
+    idleTimeout: 60,
+    open: (ws) => { ensure(marketBasePath).add(ws); ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: marketBasePath })); },
+    message: () => {},
+    close: (ws) => { ensure(marketBasePath).delete(ws); }
+  })
+  for (const t of marketTypes) {
+    const subPath = `${marketBasePath}/${t}`
+    app.ws(subPath, {
+      compression: uWS.SHARED_COMPRESSOR,
+      maxPayloadLength: 16 * 1024,
+      idleTimeout: 60,
+      open: (ws) => { ensure(subPath).add(ws); ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: subPath })); },
+      message: () => {},
+      close: (ws) => { ensure(subPath).delete(ws); }
+    })
   }
 
   // Broadcast alerts to all sockets directly (base path only), applying per-connection filters

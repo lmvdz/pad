@@ -132,10 +132,8 @@ function getPrice(a: any): number { return a.current_price ?? a.detectionResults
 
 function getBaseline(a: any): number { return a.baseline_value ?? a.detectionResults?.[0]?.baselineValue ?? a.rawData?.index_price };
 
-function getDeltaPct(a: any) {
-  const p = getPrice(a);
-  const b = getBaseline(a);
-  return (typeof p === 'number' && typeof b === 'number' && isFinite(b) && b !== 0) ? ((p - b) / b) * 100 : 0;
+function getDeltaPct(price: number, baseline: number) {
+  return (typeof price === 'number' && typeof baseline === 'number' && isFinite(baseline) && baseline !== 0) ? ((price - baseline) / baseline) * 100 : 0;
 };
 
 const alertItemGridStyle = {
@@ -150,10 +148,11 @@ const alertItemGridStyle = {
 
 const numStyle: React.CSSProperties = { fontFamily: 'monospace', justifySelf: 'end' };
 
-function renderAlertItem(a: any) {
-  const pct = getDeltaPct(a);
-  const price = getPrice(a);
+function renderAlertItem(a: NormalizedAlert, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) {
+  const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+  const price = markPrices[hyperliquidSymbol] ?? getPrice(a);
   const base = getBaseline(a);
+  const pct = getDeltaPct(price, base);
   const method = getTopMethod(a);
   const sev = a.severity;
   const color = severityColor(sev);
@@ -185,9 +184,11 @@ function renderAlertItem(a: any) {
 };
 
 // Alternative List Item layouts
-function renderAlertItemCompact(a: any) {
-  const pct = getDeltaPct(a)
-  const price = getPrice(a)
+function renderAlertItemCompact(a: any, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) {
+  const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+  const price = markPrices[hyperliquidSymbol] ?? getPrice(a);
+  const base = getBaseline(a);
+  const pct = getDeltaPct(price, base);
   const sev = a.severity
   const color = severityColor(sev)
   const isUp = typeof pct === 'number' && pct > 0
@@ -214,10 +215,11 @@ function renderAlertItemCompact(a: any) {
   )
 }
 
-function renderAlertItemCard(a: any) {
-  const pct = getDeltaPct(a)
-  const price = getPrice(a)
-  const base = getBaseline(a)
+function renderAlertItemCard(a: any, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) {
+  const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+  const price = markPrices[hyperliquidSymbol] ?? getPrice(a);
+  const base = getBaseline(a);
+  const pct = getDeltaPct(price, base);
   const sev = a.severity
   const color = severityColor(sev)
   const isUp = typeof pct === 'number' && pct > 0
@@ -242,8 +244,11 @@ function renderAlertItemCard(a: any) {
   )
 }
 
-function renderAlertItemMinimal(a: any) {
-  const pct = getDeltaPct(a)
+function renderAlertItemMinimal(a: any, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) {
+  const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+  const price = markPrices[hyperliquidSymbol] ?? getPrice(a);
+  const base = getBaseline(a);
+  const pct = getDeltaPct(price, base);
   const isUp = typeof pct === 'number' && pct > 0
   const isDown = typeof pct === 'number' && pct < 0
   const pctColor = isUp ? '#00C853' : isDown ? '#F44336' : undefined
@@ -261,8 +266,11 @@ function renderAlertItemMinimal(a: any) {
 }
 
 // Banner-style List Item layout
-function renderAlertItemBanner(a: any) {
-  const pct = getDeltaPct(a)
+function renderAlertItemBanner(a: any, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) {
+  const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+  const price = markPrices[hyperliquidSymbol] ?? getPrice(a);
+  const base = getBaseline(a);
+  const pct = getDeltaPct(price, base);
 
   const sev = a.severity
   const color = severityColor(sev)
@@ -336,18 +344,32 @@ function renderAlertItemBanner(a: any) {
   )
 }
 
-function handleQuickOrder(symbol: string, side: 'buy' | 'sell', size: number) {
-  console.log('handleQuickOrder', symbol, side, size)
-  // convert the symbol to the hyperliquid symbol
-  orders.placeMarketOrder(symbol, 'hyperliquid', side, { amount: size, reduceOnly: false })
+function getMarketPrice(symbol: string): number | undefined {
+  try {
+    return api.exchange.getTicker(symbol)?.mark
+  } catch {
+    return undefined
+  }
 }
 
-function renderAlertItemGlass(a: NormalizedAlert) {
+function handleQuickOrder(symbol: string, side: 'buy' | 'sell', size: number) {
+  console.log('handleQuickOrder', symbol, side, size)
+  const markPrice = getMarketPrice(symbol);
+  if (markPrice) {
+    orders.placeMarketOrder(symbol, 'hyperliquid', side, { amount: size / markPrice, reduceOnly: false })
+  } else {
+    toast.error('No mark price available')
+  }
+}
 
-  const pct = getDeltaPct(a)
-  const price = getPrice(a)
+function renderAlertItemGlass(a: NormalizedAlert, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) {
 
   const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+  const markPrice = markPrices[hyperliquidSymbol]
+  const price = markPrice ?? getPrice(a);
+  const base = getBaseline(a);
+  const pct = getDeltaPct(price, base);
+
 
   return (
     <antd.Card key={a.id} className={`frosted-glass-card ${a.severity.toLowerCase()} relative overflow-hidden`} style={{ margin: '1.5rem 0', textAlign: 'start' }}>
@@ -407,32 +429,40 @@ function renderAlertItemGlass(a: NormalizedAlert) {
         {/* Right Section - Action Buttons */}
         <div className="flex gap-2">
           <antd.Button
-            onClick={() => handleQuickOrder(hyperliquidSymbol, "buy", 1)}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "buy", longShortSettings.long1)}
             className="action-button !bg-green-600/20 !hover:bg-green-600/30 !border !border-green-500/30 !text-green-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant='outlined'
           >
-            1k
+            <antd.Tooltip title={`Long ${(longShortSettings.long1 / price).toFixed(4)} ${hyperliquidSymbol}`}>
+              <span>${longShortSettings.long1.toLocaleString('en-US', { maximumFractionDigits: 0, notation: 'compact' })}</span>
+            </antd.Tooltip>
           </antd.Button>
           <antd.Button
-            onClick={() => handleQuickOrder(hyperliquidSymbol, "buy", 1)}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "buy", longShortSettings.long2)}
             className="action-button !bg-green-600/20 !hover:bg-green-600/30 !border !border-green-500/30 !text-green-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant="outlined"
           >
-            100k
+            <antd.Tooltip title={`Long ${(longShortSettings.long2 / price).toFixed(4)} ${hyperliquidSymbol}`}>
+              <span>${longShortSettings.long2.toLocaleString('en-US', { maximumFractionDigits: 0, notation: 'compact' })}</span>
+            </antd.Tooltip>
           </antd.Button>
           <antd.Button
-            onClick={() => handleQuickOrder(hyperliquidSymbol, "sell", 1)}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "sell", longShortSettings.short1)}
             className="action-button !bg-red-600/20 !hover:bg-red-600/30 !border !border-red-500/30 !text-red-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant="outlined"
           >
-            1k
+            <antd.Tooltip title={`Short ${(longShortSettings.short1 / price).toFixed(4)} ${hyperliquidSymbol}`}>
+              <span>${longShortSettings.short1.toLocaleString('en-US', { maximumFractionDigits: 0, notation: 'compact' })}</span>
+            </antd.Tooltip>
           </antd.Button>
           <antd.Button
-            onClick={() => handleQuickOrder(hyperliquidSymbol, "sell", 1)}
+            onClick={() => handleQuickOrder(hyperliquidSymbol, "sell", longShortSettings.short2)}
             className="action-button !bg-red-600/20 !hover:bg-red-600/30 !border !border-red-500/30 !text-red-300 font-sans font-medium px-3 py-2 text-sm w-16 cursor-pointer"
             variant="outlined"
           >
-            100k
+            <antd.Tooltip title={`Short ${(longShortSettings.short2 / price).toFixed(4)} ${hyperliquidSymbol}`}>
+              <span>${longShortSettings.short2.toLocaleString('en-US', { maximumFractionDigits: 0, notation: 'compact' })}</span>
+            </antd.Tooltip>
           </antd.Button>
         </div>
       </div>
@@ -475,7 +505,7 @@ function expandSymbolsForFeed(symbols: string[]): string[] {
   return Array.from(out)
 }
 
-const renderers: Record<string, (a: any) => JSX.Element> = {
+const renderers: Record<string, (a: any, markPrices: { [symbol: string]: number }, longShortSettings: { long1: number, long2: number, short1: number, short2: number }) => JSX.Element> = {
   Default: renderAlertItem,
   Compact: renderAlertItemCompact,
   Card: renderAlertItemCard,
@@ -483,6 +513,16 @@ const renderers: Record<string, (a: any) => JSX.Element> = {
   Banner: renderAlertItemBanner,
   Glass: renderAlertItemGlass
 };
+
+const getTealstreetMarkets = () => {
+  try {
+    const mkts = api.exchange?.getMarkets?.();
+    if (!mkts || mkts.length === 0) return [];
+    return Array.from(new Set(mkts.map(x => x.symbol))) as string[]
+  } catch {
+    return [];
+  }
+}
 
 const Component = () => {
   const [layout, setLayout] = React.useState<'Default' | 'Compact' | 'Card' | 'Minimal' | 'Banner' | 'Glass'>('Default');
@@ -507,6 +547,37 @@ const Component = () => {
   const [selectedSymbols, setSelectedSymbols] = React.useState<string[]>([]);
   const [selectedMethods, setSelectedMethods] = React.useState<string[]>([]);
   const [selectedSeverities, setSelectedSeverities] = React.useState<string[]>([]);
+  const [longShortSettings, setLongShortSettings] = React.useState<{ long1: number, long2: number, short1: number, short2: number }>({ long1: 1000, long2: 100000, short1: 1000, short2: 100000 });
+  const [markPrices, setMarkPrices] = React.useState<{ [symbol: string]: number }>({})
+
+
+
+  const saveLongShortSettings = React.useCallback(() => {
+    try {
+      localStorage.setItem('ts_long_short_settings', JSON.stringify(longShortSettings))
+    } catch { }
+  }, [longShortSettings])
+
+  const loadLongShortSettings = React.useCallback(() => {
+    try {
+      const raw = localStorage.getItem('ts_long_short_settings')
+      if (!raw) return
+      const obj = JSON.parse(raw)
+      if (obj.long1 && obj.long2 && obj.short1 && obj.short2) {
+        setLongShortSettings(obj)
+      }
+    } catch { }
+  }, [])
+
+  // Load settings only once on mount
+  React.useEffect(() => {
+    loadLongShortSettings()
+  }, []) // Remove loadLongShortSettings dependency to prevent infinite loop
+
+  // Save settings when they change
+  React.useEffect(() => {
+    saveLongShortSettings()
+  }, [longShortSettings]) // Use longShortSettings directly instead of callback
 
   const saveFiltersToStorage = React.useCallback(() => {
     try {
@@ -526,8 +597,15 @@ const Component = () => {
     } catch { }
   }, [])
 
-  React.useEffect(() => { loadFiltersFromStorage() }, [loadFiltersFromStorage])
-  React.useEffect(() => { saveFiltersToStorage() }, [saveFiltersToStorage])
+  // Load filters only once on mount
+  React.useEffect(() => {
+    loadFiltersFromStorage()
+  }, []) // Remove loadFiltersFromStorage dependency to prevent infinite loop
+
+  // Save filters when they change
+  React.useEffect(() => {
+    saveFiltersToStorage()
+  }, [selectedSymbols, selectedMethods, selectedSeverities]) // Use state directly instead of callback
 
   function applyFilters() {
     setFilterOpen(false)
@@ -544,80 +622,114 @@ const Component = () => {
     setTimeout(() => applyFilters(), 0)
   }
 
-
-  // Available filter values derived from current alerts
+  // Available filter values derived from current alerts - memoized for performance
   const availableSymbols = React.useMemo(() => {
     try {
       const mkts = api.exchange?.getMarkets?.()
-      const mktSymbols = Array.from(new Set(mkts.map(x => x.symbol))) as string[]
-      if (mktSymbols.length) {
-        setSelectedSymbols(mktSymbols)
+      if (mkts && mkts.length > 0) {
+        const mktSymbols = Array.from(new Set(mkts.map(x => x.symbol))) as string[]
+        return mktSymbols
       }
-      return mktSymbols
     } catch {
-      return Array.from(new Set(alerts.map(a => a.symbol).filter(Boolean))) as string[]
+      // Fallback to alerts if exchange API fails
     }
+    return Array.from(new Set(alerts.map(a => a.symbol).filter(Boolean))) as string[]
   }, [alerts])
 
   // Symbol normalization: map market symbols to backend feed symbols (Binance-style)
 
-  // Apply filters
+  // Memoize expensive market operations
+  const tealstreetMarkets = React.useMemo(() => getTealstreetMarkets(), [])
+  const expandedTealstreetSymbols = React.useMemo(() => expandSymbolsForFeed(tealstreetMarkets), [tealstreetMarkets])
+  const expandedSelectedSymbols = React.useMemo(() => expandSymbolsForFeed(selectedSymbols), [selectedSymbols])
+
+  // Apply filters - optimized with memoized values
   const filteredAlerts = React.useMemo(() => {
     return alerts.filter(a => {
-      const symOk = selectedSymbols.length === 0 || expandSymbolsForFeed(selectedSymbols).includes(a.symbol)
+      // Symbol filter optimization
+      const symOk = tealstreetMarkets.length === 0 ||
+                   expandedTealstreetSymbols.includes(a.symbol) ||
+                   selectedSymbols.length === 0 ||
+                   expandedSelectedSymbols.includes(a.symbol)
+
+      // Method filter
       const methodOk = selectedMethods.length === 0 || selectedMethods.includes(getTopMethodRaw(a))
+
+      // Severity filter
       const sevOk = selectedSeverities.length === 0 || selectedSeverities.includes(a.severity)
+
       return symOk && methodOk && sevOk
     }).sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0))
-  }, [alerts, selectedSymbols, selectedMethods, selectedSeverities])
+  }, [alerts, selectedSymbols, selectedMethods, selectedSeverities, tealstreetMarkets, expandedTealstreetSymbols, expandedSelectedSymbols])
+
+  // Update mark prices periodically with proper cleanup
+  React.useEffect(() => {
+    const updateMarkPrices = () => {
+      filteredAlerts.forEach(a => {
+        const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
+        const currentPrice = getMarketPrice(hyperliquidSymbol)
+        if (currentPrice) {
+          setMarkPrices(prev => ({ ...prev, [hyperliquidSymbol]: currentPrice }))
+        }
+      })
+    }
+
+    const intervalId = setInterval(updateMarkPrices, 5000)
+    return () => clearInterval(intervalId)
+  }, [filteredAlerts])
 
   // Track latest received time for backfill
   const lastTsRef = React.useRef<number>(0)
 
-  // Build query params using normalized/expanded symbols for backend feed
-  function buildFilterParams(base?: { limit?: number; since?: number; until?: number }) {
+  // Build query params using normalized/expanded symbols for backend feed - memoized for performance
+  const buildFilterParams = React.useCallback((base?: { limit?: number; since?: number; until?: number }) => {
     const qp = new URLSearchParams()
     if (base?.limit) qp.set('limit', String(base.limit))
     if (base?.since) qp.set('since', String(base.since))
     if (base?.until) qp.set('until', String(base.until))
     if (selectedSymbols.length) {
-      const feedSyms = expandSymbolsForFeed(selectedSymbols)
-      if (feedSyms.length) qp.set('symbols', feedSyms.join(','))
+      if (expandedSelectedSymbols.length) qp.set('symbols', expandedSelectedSymbols.join(','))
+    } else {
+      if (expandedTealstreetSymbols.length) qp.set('symbols', expandedTealstreetSymbols.join(','))
     }
     if (selectedMethods.length) qp.set('methods', selectedMethods.join(','))
     if (selectedSeverities.length) qp.set('severities', selectedSeverities.join(','))
     return qp;
-  }
+  }, [selectedSymbols, selectedMethods, selectedSeverities, expandedSelectedSymbols, expandedTealstreetSymbols])
 
-  function sendWsFilters(ws: WebSocket | null) {
+  const sendWsFilters = React.useCallback((ws: WebSocket | null) => {
     if (!ws) return
     const msg = {
       type: websocket ? 'update_filters' : 'subscribe',
       filters: {
-        symbols: expandSymbolsForFeed(selectedSymbols),
+        symbols: selectedSymbols.length ? expandedSelectedSymbols : expandedTealstreetSymbols,
         methods: selectedMethods,
         severities: selectedSeverities,
       }
     }
     try { ws.send(JSON.stringify(msg)) } catch { }
-  }
+  }, [websocket, selectedSymbols, selectedMethods, selectedSeverities, expandedSelectedSymbols, expandedTealstreetSymbols])
 
-  async function loadHistoryPage(params: URLSearchParams) {
-    const res = await fetch(`${httpBaseUrl}/alerts?` + params.toString())
-    const { data } = await res.json()
-    const normalized = data.map(normalizeAlert)
-    if (normalized.length) {
-      const maxTs = Math.max(...normalized.map((x: any) => x._timeMs || 0))
-      if (maxTs > (lastTsRef.current || 0)) lastTsRef.current = maxTs
+  const loadHistoryPage = React.useCallback(async (params: URLSearchParams) => {
+    try {
+      const res = await fetch(`${httpBaseUrl}/alerts?` + params.toString())
+      const { data } = await res.json()
+      const normalized = data.map(normalizeAlert)
+      if (normalized.length) {
+        const maxTs = Math.max(...normalized.map((x: any) => x._timeMs || 0))
+        if (maxTs > (lastTsRef.current || 0)) lastTsRef.current = maxTs
+      }
+      setAlerts((prev: NormalizedAlert[]) => {
+        const byId = new Map(prev.map(x => [x.id, x]))
+        for (const it of normalized) if (!byId.has(it.id)) byId.set(it.id, it)
+        return Array.from(byId.values())
+          .sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0))
+          .slice(0, 1000)
+      })
+    } catch (error) {
+      console.error('Failed to load history page:', error)
     }
-    setAlerts((prev: NormalizedAlert[]) => {
-      const byId = new Map(prev.map(x => [x.id, x]))
-      for (const it of normalized) if (!byId.has(it.id)) byId.set(it.id, it)
-      return Array.from(byId.values())
-        .sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0))
-        .slice(0, 1000)
-    })
-  }
+  }, [httpBaseUrl])
 
   async function loadMore() {
     const until = oldestMs(alerts) ? oldestMs(alerts) - 1 : Date.now()
@@ -655,16 +767,20 @@ const Component = () => {
         loadHistoryPage(buildFilterParams({ limit: 50 }))
       }
       newWebsocket.onmessage = (e) => {
-        const msg = JSON.parse(e.data)
-        if (msg?.type === 'welcome' || msg?.type === 'subscribed') return
-        const item = normalizeAlert(msg)
-        if (item?._timeMs && item._timeMs > lastTsRef.current) lastTsRef.current = item._timeMs
-        setAlerts((prev: NormalizedAlert[]) => {
-          const seen = new Set(prev.map(x => x.id))
-          if (seen.has(item.id)) return prev
-          const next = [item, ...prev]
-          return next.sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0)).slice(0, 500)
-        })
+        try {
+          const msg = JSON.parse(e.data)
+          if (msg?.type === 'welcome' || msg?.type === 'subscribed') return
+          const item = normalizeAlert(msg)
+          if (item?._timeMs && item._timeMs > lastTsRef.current) lastTsRef.current = item._timeMs
+          setAlerts((prev: NormalizedAlert[]) => {
+            const seen = new Set(prev.map(x => x.id))
+            if (seen.has(item.id)) return prev
+            const next = [item, ...prev]
+            return next.sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0)).slice(0, 500)
+          })
+        } catch (error) {
+          console.error('Failed to parse WebSocket message:', error)
+        }
       }
       newWebsocket.onclose = () => {
         setWebsocketConnected(false)
@@ -790,7 +906,7 @@ const Component = () => {
           <antd.Row style={{ height: 'calc(100% - 30px)' }}>
             <antd.Col style={{ overflow: 'auto', padding: '0 5em' }}>
               <antd.List className="alert-list">
-                {filteredAlerts.map(a => (renderers[layout] || renderAlertItem)(a))}
+                {filteredAlerts.map(a => (renderers[layout] || renderAlertItem)(a, markPrices, longShortSettings))}
               </antd.List>
             </antd.Col>
           </antd.Row>

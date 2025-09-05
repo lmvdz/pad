@@ -82,6 +82,7 @@ const fauxApi = {
   lodash: _,
   icons,
   exchange: {
+    getTicker: () => ({ mark: 50000 }),
     getMarkets: () => []
   }
 }
