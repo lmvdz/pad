@@ -344,12 +344,12 @@ Frontend note:
 The standalone server subscribes to NATS Core (no Docker required) and exposes WS endpoints and an HTTP history API.
 
 - Base WS endpoint (all alerts):
-  - `ws://<host>:<port>/alerts` (subscribes to `alerts.v1`)
+  - `ws://<host>:<port>/ws/alerts` (subscribes to `alerts.v1`)
 - Method-specific WS endpoints (deterministic top_method):
-  - `ws://<host>:<port>/alerts/PERCENTAGE_CHANGE` (subscribes to `alerts.v1.PERCENTAGE_CHANGE`)
-  - `ws://<host>:<port>/alerts/Z_SCORE` (subscribes to `alerts.v1.Z_SCORE`)
-  - `ws://<host>:<port>/alerts/MOVING_AVERAGE_DEVIATION` (subscribes to `alerts.v1.MOVING_AVERAGE_DEVIATION`)
-  - `ws://<host>:<port>/alerts/SHORT_HORIZON_SPIKE` (subscribes to `alerts.v1.SHORT_HORIZON_SPIKE`)
+  - `ws://<host>:<port>/ws/alerts/PERCENTAGE_CHANGE` (subscribes to `alerts.v1.PERCENTAGE_CHANGE`)
+  - `ws://<host>:<port>/ws/alerts/Z_SCORE` (subscribes to `alerts.v1.Z_SCORE`)
+  - `ws://<host>:<port>/ws/alerts/MOVING_AVERAGE_DEVIATION` (subscribes to `alerts.v1.MOVING_AVERAGE_DEVIATION`)
+  - `ws://<host>:<port>/ws/alerts/SHORT_HORIZON_SPIKE` (subscribes to `alerts.v1.SHORT_HORIZON_SPIKE`)
 - HTTP history endpoint (backed by Influx):
   - `GET http://<host>:<port>/alerts?symbol=...&severity=...&top_method=...&limit=...&since=...&until=...`
 
@@ -377,9 +377,9 @@ pnpm --filter packages/backend run ws:alerts
 # 3) Fetch recent alerts (HTTP)
 curl "http://127.0.0.1:3001/alerts?top_method=PERCENTAGE_CHANGE&limit=20"
 # Connect websocket (all alerts)
-wscat -c ws://127.0.0.1:3001/alerts
+wscat -c ws://127.0.0.1:3001/ws/alerts
 # Connect websocket (method-specific)
-wscat -c ws://127.0.0.1:3001/alerts/PERCENTAGE_CHANGE
+wscat -c ws://127.0.0.1:3001/ws/alerts/PERCENTAGE_CHANGE
 ```
 
 NATS publishing (analytics):
@@ -407,7 +407,7 @@ For issues and questions:
 Run a standalone uWebSockets.js alert server (no analytics process):
 
 ```bash
-# Start dedicated server on 0.0.0.0:3001/alerts (reads .env)
+# Start dedicated server on 0.0.0.0:3001/ws (reads .env)
 pnpm --filter packages/backend run ws:alerts
 
 # Optional: emit test alerts to validate connectivity (set in .env)

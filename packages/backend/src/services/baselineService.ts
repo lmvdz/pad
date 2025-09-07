@@ -83,7 +83,7 @@ export class BaselineService {
 
       // Validate we have enough data points
       if (!shortTermStats || shortTermStats.count < this.config.minDataPoints) {
-        console.warn(`Insufficient data points for ${symbol}: ${shortTermStats?.count || 0} < ${this.config.minDataPoints}`);
+        // console.warn(`Insufficient data points for ${symbol}: ${shortTermStats?.count || 0} < ${this.config.minDataPoints}`);
         return null;
       }
 

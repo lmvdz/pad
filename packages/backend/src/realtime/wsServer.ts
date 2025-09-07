@@ -8,6 +8,7 @@ export type WSServerOptions = {
   host?: string; // default 0.0.0.0
   port?: number; // default 3000
   path?: string; // default '/ws'
+  alertsPath?: string; // default '/alerts'
   extraMethodPaths?: string[]; // e.g., ['PERCENTAGE_CHANGE','Z_SCORE'] => mounts /ws/<METHOD>
   register?: (app: uWS.TemplatedApp) => void; // optional: register extra http routes
   busEnabled?: boolean; // default true; when false, do not subscribe to alertBus
@@ -22,14 +23,17 @@ function safeStringify(obj: any): string {
     symbols?: Set<string>
     methods?: Set<string>
     severities?: Set<string>
+    channels?: Set<string>
   }
 
   function getTopMethodRawS(a: any): string | undefined {
     return a?.top_method || a?.detectionResults?.[0]?.method || undefined
   }
 
-  function matchesFilters(alert: any, f?: ClientFilters | null): boolean {
+  function matchesFilters(alert: any, f?: ClientFilters | null, channel: string = 'alerts'): boolean {
     if (!f) return true
+    // Check channel filter
+    if (f.channels && f.channels.size && !f.channels.has(channel)) return false
     const sym = String(alert?.symbol || '').toUpperCase();
     if (f.symbols && f.symbols.size && sym && !f.symbols.has(sym)) return false
     const m = (getTopMethodRawS(alert) || '').toUpperCase();
@@ -45,6 +49,7 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
   const host = opts.host || process.env.UWS_HOST || '0.0.0.0';
   const port = Number(opts.port || process.env.UWS_PORT || 3000);
   const path = opts.path || process.env.UWS_PATH || '/ws';
+  const alertsPath = opts.alertsPath || process.env.ALERT_WS_PATH || '/alerts';
 
   // Optional TLS: provide cert and key file paths to enable wss
   const key_file_name = process.env.UWS_SSL_KEY_FILE;
@@ -68,7 +73,14 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
     return set;
   }
 
-  // Base path
+  // Optional method-specific subpaths: /<path>/<METHOD>
+  const methodPaths = opts.extraMethodPaths || [];
+
+  // Market-wide types (WS: /<path>/market and /<path>/market/<TYPE>)
+  const marketTypes = ['SYNCHRONIZED_MOVEMENT','MARKET_STRESS','SECTOR_ANOMALY'] as const;
+  const marketBasePath = `${path}/market`;
+
+  // Base path - supports channel subscriptions for "alerts" and "market"
   app.ws(path, {
     compression: uWS.SHARED_COMPRESSOR,
     maxPayloadLength: 16 * 1024,
@@ -77,6 +89,136 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
       ensure(path).add(ws);
       filtersBySocket.set(ws, null);
       ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path }));
+    },
+    message: (ws, message, isBinary) => {
+      if (isBinary) return;
+      try {
+        const txt = Buffer.from(message).toString('utf8');
+        const msg = JSON.parse(txt);
+        if (msg && (msg.type === 'subscribe' || msg.type === 'update_filters')) {
+          const f = msg.filters || {};
+          const symTokens = Array.isArray(f.symbols) ? f.symbols.map((s: any) => String(s || '').trim()).filter(Boolean) : [];
+          const expandedSyms = symTokens.length ? expandSymbolsForFeed(symTokens) : [];
+          const cf: ClientFilters = {
+            symbols: expandedSyms.length ? new Set(expandedSyms.map(s => String(s).toUpperCase())) : undefined,
+            methods: Array.isArray(f.methods) && f.methods.length ? new Set(f.methods.map((m: any) => String(m || '').toUpperCase())) : undefined,
+            severities: Array.isArray(f.severities) && f.severities.length ? new Set(f.severities.map((s: any) => String(s || '').toUpperCase())) : undefined,
+            channels: Array.isArray(f.channels) && f.channels.length ? new Set(f.channels.map((c: any) => String(c || '').toLowerCase())) : new Set(['alerts']) // Default to alerts channel
+          };
+          filtersBySocket.set(ws, cf);
+          ws.send(safeStringify({ type: msg.type === 'subscribe' ? 'subscribed' : 'filters_updated', ts: Date.now(), filters: {
+            symbols: cf.symbols ? Array.from(cf.symbols) : [],
+            methods: cf.methods ? Array.from(cf.methods) : [],
+            severities: cf.severities ? Array.from(cf.severities) : [],
+            channels: cf.channels ? Array.from(cf.channels) : ['alerts']
+          }}));
+        }
+      } catch {}
+    },
+    close: (ws) => {
+      ensure(path).delete(ws);
+    }
+  });
+
+  // If NATS is configured, subscribe to base subject and per-method `${subject}.<METHOD>`
+  let nc: NatsConnection | null = null;
+  const sc = StringCodec();
+  const methodSubs: Subscription[] = [];
+  let baseSub: Subscription | null = null;
+  const marketSubs: Subscription[] = [];
+  let marketBaseSub: Subscription | null = null;
+
+  if (opts.nats) {
+    const natsUrl = opts.nats.url || process.env.NATS_URL || 'nats://127.0.0.1:4222';
+    const baseSubject = opts.nats.subject || process.env.NATS_SUBJECT || 'alerts.v1';
+    const name = opts.nats.name || `pad-ws-${Math.random().toString(36).slice(2,6)}`;
+    natsConnect({ servers: natsUrl, name }).then(conn => {
+      nc = conn;
+
+      // Base subject -> base WS path with "alerts" channel
+      baseSub = nc.subscribe(baseSubject);
+      (async () => {
+        for await (const msg of baseSub!) {
+          try {
+            const payload = sc.decode(msg.data);
+            const alert = JSON.parse(payload) as AnomalyAlert;
+
+            // Send to base path (/ws) with alerts channel
+            const baseSet = socketsByPath.get(path);
+            if (baseSet) for (const ws of baseSet) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f, 'alerts')) ws.send(payload); } catch {} }
+
+            // Also send to alerts path (/ws/alerts) for backward compatibility
+            const alertsSet = socketsByPath.get(`${path}${alertsPath}`);
+            if (alertsSet) for (const ws of alertsSet) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f, 'alerts')) ws.send(payload); } catch {} }
+          } catch {}
+        }
+      })().catch(() => {});
+
+      // Method-specific subjects -> method WS subpaths
+      for (const m of methodPaths) {
+        const subject = `${baseSubject}.${m}`;
+        const sub = nc.subscribe(subject);
+        methodSubs.push(sub);
+        (async () => {
+          for await (const msg of sub) {
+            try {
+              const payload = sc.decode(msg.data);
+              const alert = JSON.parse(payload) as AnomalyAlert;
+              const subPath = `${path}/${m}`;
+              const set = socketsByPath.get(subPath);
+              if (set) for (const ws of set) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f)) ws.send(payload); } catch {} }
+            } catch {}
+          }
+        })().catch(() => {});
+      }
+
+      // Market: base and typed subjects -> base WS path with "market" channel
+      const marketBase = `${baseSubject.replace(/\.v\d+$/, '')}.market.v1`;
+      marketBaseSub = nc.subscribe(marketBase);
+      (async () => {
+        for await (const msg of marketBaseSub!) {
+          try {
+            const payload = sc.decode(msg.data);
+
+            // Send to base path (/ws) with market channel
+            const baseSet = socketsByPath.get(path);
+            if (baseSet) for (const ws of baseSet) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters({}, f, 'market')) ws.send(payload); } catch {} }
+
+            // Also send to market path (/ws/market) for backward compatibility
+            const marketSet = socketsByPath.get(marketBasePath);
+            if (marketSet) for (const ws of marketSet) { try { ws.send(payload); } catch {} }
+          } catch {}
+        }
+      })().catch(() => {});
+
+      for (const t of marketTypes) {
+        const subject = `${marketBase}.${t}`;
+        const sub = nc.subscribe(subject);
+        marketSubs.push(sub);
+        const wsPath = `${marketBasePath}/${t}`;
+        (async () => {
+          for await (const msg of sub) {
+            try {
+              const payload = sc.decode(msg.data);
+              const set = socketsByPath.get(wsPath);
+              if (set) for (const ws of set) { try { ws.send(payload); } catch {} }
+            } catch {}
+          }
+        })().catch(() => {});
+      }
+    }).catch(e => console.warn('[WS NATS] connect failed:', (e as any)?.message || e));
+  }
+
+  // Base alerts path (e.g., /ws/alerts)
+  const baseAlertsPath = `${path}${alertsPath}`;
+  app.ws(baseAlertsPath, {
+    compression: uWS.SHARED_COMPRESSOR,
+    maxPayloadLength: 16 * 1024,
+    idleTimeout: 60,
+    open: (ws) => {
+      ensure(baseAlertsPath).add(ws);
+      filtersBySocket.set(ws, null);
+      ws.send(safeStringify({ type: 'welcome', ts: Date.now(), path: baseAlertsPath }));
     },
     message: (ws, message, isBinary) => {
       if (isBinary) return;
@@ -102,96 +244,12 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
       } catch {}
     },
     close: (ws) => {
-      ensure(path).delete(ws);
+      ensure(baseAlertsPath).delete(ws);
     }
   });
 
-  // Optional method-specific subpaths: /<path>/<METHOD>
-  const methodPaths = opts.extraMethodPaths || [];
-
-  // Market-wide types (WS: /<path>/market and /<path>/market/<TYPE>)
-  const marketTypes = ['SYNCHRONIZED_MOVEMENT','MARKET_STRESS','SECTOR_ANOMALY'] as const;
-  const marketBasePath = `${path}/market`;
-
-  // If NATS is configured, subscribe to base subject and per-method `${subject}.<METHOD>`
-  let nc: NatsConnection | null = null;
-  const sc = StringCodec();
-  const methodSubs: Subscription[] = [];
-  let baseSub: Subscription | null = null;
-  const marketSubs: Subscription[] = [];
-  let marketBaseSub: Subscription | null = null;
-
-  if (opts.nats) {
-    const natsUrl = opts.nats.url || process.env.NATS_URL || 'nats://127.0.0.1:4222';
-    const baseSubject = opts.nats.subject || process.env.NATS_SUBJECT || 'alerts.v1';
-    const name = opts.nats.name || `pad-ws-${Math.random().toString(36).slice(2,6)}`;
-    natsConnect({ servers: natsUrl, name }).then(conn => {
-      nc = conn;
-
-      // Base subject -> base WS path
-      baseSub = nc.subscribe(baseSubject);
-      (async () => {
-        for await (const msg of baseSub!) {
-          try {
-            const payload = sc.decode(msg.data);
-            const alert = JSON.parse(payload) as AnomalyAlert;
-            const set = socketsByPath.get(path);
-            if (set) for (const ws of set) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f)) ws.send(payload); } catch {} }
-          } catch {}
-        }
-      })().catch(() => {});
-
-      // Method-specific subjects -> method WS subpaths
-      for (const m of methodPaths) {
-        const subject = `${baseSubject}.${m}`;
-        const sub = nc.subscribe(subject);
-        methodSubs.push(sub);
-        (async () => {
-          for await (const msg of sub) {
-            try {
-              const payload = sc.decode(msg.data);
-              const alert = JSON.parse(payload) as AnomalyAlert;
-              const subPath = `${path}/${m}`;
-              const set = socketsByPath.get(subPath);
-              if (set) for (const ws of set) { try { const f = filtersBySocket.get(ws) || null; if (matchesFilters(alert, f)) ws.send(payload); } catch {} }
-            } catch {}
-          }
-        })().catch(() => {});
-      }
-
-      // Market: base and typed subjects -> WS /market and /market/<TYPE>
-      const marketBase = `${baseSubject.replace(/\.v\d+$/, '')}.market.v1`;
-      marketBaseSub = nc.subscribe(marketBase);
-      (async () => {
-        for await (const msg of marketBaseSub!) {
-          try {
-            const payload = sc.decode(msg.data);
-            const set = socketsByPath.get(marketBasePath);
-            if (set) for (const ws of set) { try { ws.send(payload); } catch {} }
-          } catch {}
-        }
-      })().catch(() => {});
-
-      for (const t of marketTypes) {
-        const subject = `${marketBase}.${t}`;
-        const sub = nc.subscribe(subject);
-        marketSubs.push(sub);
-        const wsPath = `${marketBasePath}/${t}`;
-        (async () => {
-          for await (const msg of sub) {
-            try {
-              const payload = sc.decode(msg.data);
-              const set = socketsByPath.get(wsPath);
-              if (set) for (const ws of set) { try { ws.send(payload); } catch {} }
-            } catch {}
-          }
-        })().catch(() => {});
-      }
-    }).catch(e => console.warn('[WS NATS] connect failed:', (e as any)?.message || e));
-  }
-
   for (const m of methodPaths) {
-    const sub = `${path}/${m}`;
+    const sub = `${path}${alertsPath}/${m}`;
     app.ws(sub, {
       compression: uWS.SHARED_COMPRESSOR,
       maxPayloadLength: 16 * 1024,
@@ -231,6 +289,7 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
   }
 
   // WS paths for market base and types
+  console.log(`[WS] Registering market WebSocket at: ${marketBasePath}`);
   app.ws(marketBasePath, {
     compression: uWS.SHARED_COMPRESSOR,
     maxPayloadLength: 16 * 1024,
@@ -241,6 +300,7 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
   })
   for (const t of marketTypes) {
     const subPath = `${marketBasePath}/${t}`
+    console.log(`[WS] Registering market type WebSocket at: ${subPath}`);
     app.ws(subPath, {
       compression: uWS.SHARED_COMPRESSOR,
       maxPayloadLength: 16 * 1024,
@@ -263,7 +323,8 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
     }
   }) : { stop: () => {} } as any;
 
-  app.any('/*', (res) => {
+  // Status endpoint
+  app.get('/status', (res) => {
     res.writeStatus('200 OK').end('Alert WS server running');
   });
 

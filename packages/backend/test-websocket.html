@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>WebSocket Test</title>
+</head>
+<body>
+    <h1>WebSocket Connection Test</h1>
+    <div id="status">Disconnected</div>
+    <div id="messages"></div>
+    
+    <button onclick="connectAlerts()">Connect to /ws/alerts</button>
+    <button onclick="connectMarket()">Connect to /ws/market</button>
+    <button onclick="disconnect()">Disconnect</button>
+    
+    <script>
+        let ws = null;
+        const status = document.getElementById('status');
+        const messages = document.getElementById('messages');
+        
+        function log(message) {
+            console.log(message);
+            messages.innerHTML += '<div>' + new Date().toLocaleTimeString() + ': ' + message + '</div>';
+        }
+        
+        function connectAlerts() {
+            disconnect();
+            log('Connecting to ws://127.0.0.1:3001/ws/alerts...');
+            ws = new WebSocket('ws://127.0.0.1:3001/ws/alerts');
+            setupWebSocket();
+        }
+        
+        function connectMarket() {
+            disconnect();
+            log('Connecting to ws://127.0.0.1:3001/ws/market...');
+            ws = new WebSocket('ws://127.0.0.1:3001/ws/market');
+            setupWebSocket();
+        }
+        
+        function setupWebSocket() {
+            ws.onopen = function(event) {
+                status.textContent = 'Connected';
+                status.style.color = 'green';
+                log('✅ WebSocket connected successfully!');
+            };
+            
+            ws.onmessage = function(event) {
+                log('📨 Received: ' + event.data);
+            };
+            
+            ws.onclose = function(event) {
+                status.textContent = 'Disconnected';
+                status.style.color = 'red';
+                log('❌ WebSocket closed. Code: ' + event.code + ', Reason: ' + event.reason);
+            };
+            
+            ws.onerror = function(error) {
+                status.textContent = 'Error';
+                status.style.color = 'red';
+                log('❌ WebSocket error: ' + error);
+                console.error('WebSocket error:', error);
+            };
+        }
+        
+        function disconnect() {
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+        }
+        
+        // Log page protocol
+        log('Page served over: ' + window.location.protocol);
+    </script>
+</body>
+</html>

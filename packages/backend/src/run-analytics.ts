@@ -292,7 +292,10 @@ async function pollOnce() {
 
   // Run market-wide analysis on the accumulated latest-per-symbol snapshot
   try {
+    // console.log(`[MARKET_ANALYSIS] Running analysis on ${currentBatch.size} symbols...`);
     const analysis = await marketAnalysis.analyze(new Map(currentBatch))
+    // console.log(`[MARKET_ANALYSIS] Found ${analysis.marketWide.length} market-wide, ${analysis.sector.length} sector anomalies`);
+
     const { marketBus } = await import('@/realtime/marketBus');
     // Persist market anomalies to Influx (optional)
     if (MARKET_STORE_ENABLED && (analysis.marketWide.length || analysis.sector.length)) {
@@ -324,7 +327,9 @@ async function pollOnce() {
 
     for (const a of analysis.marketWide) marketBus.emitMarket(a);
     for (const s of analysis.sector) marketBus.emitMarket(s);
-  } catch {}
+  } catch (e: any) {
+    console.warn('[MARKET_ANALYSIS] Error:', e.message ? e.message : e);
+  }
 }
 
 async function loop() {

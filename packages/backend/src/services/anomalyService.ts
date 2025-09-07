@@ -79,7 +79,7 @@ export class AnomalyService {
 
       if (!baseline) {
         // Not enough historical data yet
-        console.log(`⏳ Insufficient historical data for anomaly detection: ${data.symbol}`);
+        // console.log(`⏳ Insufficient historical data for anomaly detection: ${data.symbol}`);
         this.performanceMonitor.recordDetection(Date.now() - startTime, true, false);
         return null;
       }

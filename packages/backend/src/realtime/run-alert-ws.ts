@@ -12,7 +12,8 @@ config({ path: '.env', override: true});
 
 const host = process.env.ALERT_WS_HOST || '0.0.0.0';
 const port = Number(process.env.ALERT_WS_PORT || 3001);
-const path = process.env.ALERT_WS_PATH || '/alerts';
+const path = process.env.UWS_PATH || '/ws';
+const alertsPath = process.env.ALERT_WS_PATH || '/alerts';
 
 // Optional Influx client for /alerts history endpoint
 const influxUrl = process.env.INFLUXDB_URL;
@@ -27,6 +28,7 @@ startAlertWSServer({
   host,
   port,
   path,
+  alertsPath,
   busEnabled: false, // NATS-only routing for this dedicated server
   nats: { url: process.env.NATS_URL, subject: process.env.NATS_SUBJECT, name: 'pad-ws-alerts' },
   extraMethodPaths: ['PERCENTAGE_CHANGE','Z_SCORE','MOVING_AVERAGE_DEVIATION','SHORT_HORIZON_SPIKE'],

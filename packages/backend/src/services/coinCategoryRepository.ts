@@ -42,7 +42,12 @@ export class CoinCategoryRepository {
   async getLatestByCoinId(coinId: string): Promise<CoinCategoryRecord | null> {
     const sql = `SELECT category, categories, market_cap, name, symbol_lower, source_updated_at, time FROM ${this.measurement} WHERE coin_id = '${coinId}' ORDER BY time DESC LIMIT 1`
     try {
-      const rows = await (this.client as any).query(sql)
+      const iter = await (this.client as any).query(sql)
+      const rows = []
+      for await (const row of iter) {
+        rows.push(row)
+      }
+
       if (!rows || !rows.length) return null
       const r = rows[0]
       return {
@@ -55,7 +60,8 @@ export class CoinCategoryRepository {
         source_updated_at: r.source_updated_at ?? undefined,
         fetched_at: new Date(r.time),
       }
-    } catch {
+    } catch (e: any) {
+      console.warn(`[CoinCategoryRepository] Query failed for ${coinId}:`, e.message ? e.message : e)
       return null
     }
   }
