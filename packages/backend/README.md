@@ -56,10 +56,64 @@ A real-time cryptocurrency price anomaly detection system that monitors Binance 
    ./install_influxdb3.sh
    ```
 
-4. **Configure environment variables**:
+4. **Set up NATS Server**:
+
+   The application uses NATS Core for real-time message routing between components. You need to install and run a NATS server.
+
+   **Installation Options:**
+
+   **macOS (using Homebrew):**
+   ```bash
+   brew install nats-io/nats/nats-server
+   ```
+
+   **Linux (download binary):**
+   ```bash
+   # Download the latest release for your architecture
+   # Visit https://github.com/nats-io/nats-server/releases for latest version
+   wget https://github.com/nats-io/nats-server/releases/download/v2.10.7/nats-server-v2.10.7-linux-amd64.tar.gz
+   tar -xzf nats-server-v2.10.7-linux-amd64.tar.gz
+   sudo mv nats-server-v2.10.7-linux-amd64/nats-server /usr/local/bin/
+   chmod +x /usr/local/bin/nats-server
+   ```
+
+   **Windows:**
+   ```bash
+   # Download from https://github.com/nats-io/nats-server/releases
+   # Extract and add to PATH, or place in project directory
+   ```
+
+   **Using Go (any platform):**
+   ```bash
+   go install github.com/nats-io/nats-server/v2@latest
+   # Ensure $GOPATH/bin is in your PATH
+   ```
+
+   **Docker (alternative):**
+   ```bash
+   docker run -p 4222:4222 -p 8222:8222 nats:latest
+   ```
+
+   **Start NATS Server:**
+   ```bash
+   # Start manually on default port 4222
+   nats-server -p 4222
+
+   # Or use the provided script (automatically finds binary)
+   pnpm run start:nats
+   ```
+
+   **Verify NATS is running:**
+   ```bash
+   # Check if NATS is listening on port 4222
+   curl http://localhost:8222/varz
+   # Should return JSON with server information
+   ```
+
+5. **Configure environment variables**:
    ```bash
    cp .env.example .env
-   # Edit .env with your InfluxDB credentials and desired settings
+   # Edit .env with your InfluxDB credentials, NATS URL, and desired settings
    ```
 
 ## Configuration
@@ -82,6 +136,10 @@ A real-time cryptocurrency price anomaly detection system that monitors Binance 
 | `ANOMALY_BASELINE_CACHE_TTL_MINUTES` | Cache TTL for baselines | `5` |
 | `ANOMALY_MIN_DATA_POINTS` | Minimum data points for baseline | `30` |
 | `ANOMALY_MONITORED_SYMBOLS` | Comma-separated symbols to monitor | Empty (all symbols) |
+| `NATS_URL` | NATS server connection URL | `nats://127.0.0.1:4222` |
+| `NATS_SUBJECT` | Base subject for NATS messaging | `alerts.v1` |
+| `NATS_PUBLISH_ENABLED` | Enable publishing to NATS | `1` |
+| `NATS_SUBSCRIBE_ENABLED` | Enable subscribing from NATS | `1` |
 
 ### Detection Methods
 
@@ -98,14 +156,80 @@ A real-time cryptocurrency price anomaly detection system that monitors Binance 
 
 ## Usage
 
-### Start the Application
+### Complete Development Workflow
+
+For a full development setup, start the services in this order (each in a separate terminal):
 
 ```bash
-# Development mode with hot reload
+# 1. Start InfluxDB (database for storing price data and anomalies)
+pnpm run start:influx
+# or manually: influxdb3 serve --without-auth --object-store memory --node-id=node0 --http-bind=0.0.0.0:8181
+
+# 2. Start NATS server (message broker for real-time communication)
+pnpm run start:nats
+# or manually: nats-server -p 4222
+
+# 3. Start the frontend in dev mode (web interface for viewing alerts)
+cd packages/frontend
+pnpm run dev
+
+# 4. Start the ingestion process (collects live price data from Binance)
+cd packages/backend
+pnpm run ingestion
+
+# 5. Start the analytics process (detects anomalies and publishes alerts)
+cd packages/backend
+pnpm run analytics
+
+# 6. Start the WebSocket alerts server (serves real-time alerts to clients)
+cd packages/backend
+pnpm run ws:alerts
+```
+
+**Service Overview:**
+- **InfluxDB** (port 8181): Stores historical price data and detected anomalies
+- **NATS** (port 4222): Routes real-time messages between analytics and WebSocket server
+- **Frontend** (port varies): Web interface for monitoring alerts and market data
+- **Ingestion**: Connects to Binance WebSocket and stores price data
+- **Analytics**: Analyzes price data for anomalies and publishes alerts
+- **WebSocket Server** (port 3001): Provides real-time alerts to web clients via WebSocket
+
+**Default Ports:**
+- InfluxDB: `8181` (HTTP API)
+- NATS: `4222` (client connections), `8222` (monitoring)
+- WebSocket Server: `3001` (alerts), `3000` (analytics WS)
+- Frontend: Check terminal output for dev server port
+
+### Quick Start (All-in-One)
+
+```bash
+# Development mode with all services (uses concurrently)
 pnpm run dev
 
 # Production mode
 node dist/index.js
+```
+
+### Quick Reference - Development Commands
+
+```bash
+# Infrastructure
+pnpm run start:influx    # Start InfluxDB on port 8181
+pnpm run start:nats      # Start NATS server on port 4222
+
+# Data Pipeline
+pnpm run ingestion       # Start Binance data ingestion
+pnpm run analytics       # Start anomaly detection
+
+# Real-time Services
+pnpm run ws:alerts       # Start WebSocket server (port 3001)
+
+# Frontend
+cd packages/frontend && pnpm run dev  # Start frontend dev server
+
+# Utilities
+pnpm run create-influx-token  # Generate InfluxDB token
+curl http://localhost:8222/varz  # Check NATS status
 ```
 
 ### Running Tests
@@ -241,6 +365,11 @@ Environment variables:
 Quick start / local smoke:
 
 ```bash
+# 0) Ensure NATS server is running (required for real-time features)
+nats-server -p 4222
+# or use the provided script:
+pnpm --filter packages/backend run start:nats
+
 # 1) Install dependency (already in backend):
 pnpm --filter packages/backend add uNetworking/uWebSockets.js#v20.52.0
 
@@ -368,8 +497,10 @@ cp packages/backend/.env.example packages/backend/.env
 # API_TOKEN=...
 # DATABASE=...
 
-# 1) Start native nats-server (install binary from official releases or brew on macOS)
+# 1) Start NATS server (see installation section above for setup instructions)
 nats-server -p 4222
+# or use the provided script:
+pnpm --filter packages/backend run start:nats
 
 # 2) Start dedicated WS/HTTP server (reads .env automatically)
 pnpm --filter packages/backend run ws:alerts
@@ -398,9 +529,17 @@ For issues and questions:
 ### Common Issues
 
 1. **InfluxDB Connection Errors**: Verify URL and token in `.env`
-2. **No Anomalies Detected**: Check thresholds and ensure sufficient historical data
-3. **High Memory Usage**: Adjust cache TTL or monitored symbols
-4. **Slow Performance**: Review database query performance and cache hit rates
+2. **NATS Connection Errors**: Ensure NATS server is running on the configured port (default 4222)
+   - Check if NATS is running: `curl http://localhost:8222/varz`
+   - Verify `NATS_URL` in `.env` matches your NATS server configuration
+   - For Docker: ensure port 4222 is properly exposed
+3. **No Anomalies Detected**: Check thresholds and ensure sufficient historical data
+4. **High Memory Usage**: Adjust cache TTL or monitored symbols
+5. **Slow Performance**: Review database query performance and cache hit rates
+6. **WebSocket Connection Issues**: Verify NATS server is running and WebSocket server can connect to it
+7. **Services Not Communicating**: Ensure services are started in the correct order (see Development Workflow)
+8. **No Data in Frontend**: Check that ingestion is running and InfluxDB is accessible
+9. **No Anomaly Alerts**: Verify analytics process is running and has sufficient historical data
 
 ### Dedicated Alert WS Server
 

@@ -61,7 +61,30 @@ Notes:
 - Aggregate prints at end-of-poll when the interval elapses; expect minor jitter (~poll interval).
 - Δ% is printed per symbol when a meaningful baseline is available (preferring percentage-change, then z-score, then moving average results).
 
-## 4) Ingestion (if you run the ingestion process)
+## 4) NATS Core messaging
+
+NATS is used for real-time message routing between analytics and WebSocket servers.
+
+- `NATS_URL` — NATS server connection URL. Default: `nats://127.0.0.1:4222`
+- `NATS_SUBJECT` — Base subject for alert messages. Default: `alerts.v1`
+- `NATS_PUBLISH_ENABLED` — Enable publishing alerts to NATS from analytics. Default: `1`
+- `NATS_SUBSCRIBE_ENABLED` — Enable subscribing to NATS in dedicated servers. Default: `1`
+
+**NATS Server Setup:**
+Before using NATS features, ensure a NATS server is running:
+```bash
+# Install NATS server (see main README for detailed instructions)
+# macOS: brew install nats-io/nats/nats-server
+# Linux: download from https://github.com/nats-io/nats-server/releases
+
+# Start NATS server
+nats-server -p 4222
+
+# Or use the provided script
+pnpm run start:nats
+```
+
+## 5) Ingestion (if you run the ingestion process)
 
 - `INGEST_BATCH_SIZE` — Default: 200
 - `INGEST_FLUSH_MS` — Default: 200
@@ -69,7 +92,7 @@ Notes:
 - `INGEST_BASE_DELAY_MS` — Backoff base ms. Default: 1000
 - `INGEST_LOG_INTERVAL_MS` — Periodic ingestion stats log ms. Default: 10000
 
-## 5) Example .env (quiet but informative)
+## 6) Example .env (quiet but informative)
 
 ```
 INFLUXDB_URL=http://localhost:8181
@@ -103,6 +126,11 @@ ANALYTICS_AGG_SUMMARY_EVERY_MS=10000
 ANALYTICS_ROLLING_WINDOW_SEC=10
 ANALYTICS_TOP_SYMBOLS_COUNT=5
 ANALYTICS_AGG_PRINT_WHEN_ZERO=0
+
+NATS_URL=nats://127.0.0.1:4222
+NATS_SUBJECT=alerts.v1
+NATS_PUBLISH_ENABLED=1
+NATS_SUBSCRIBE_ENABLED=1
 
 INGEST_BATCH_SIZE=200
 INGEST_FLUSH_MS=200

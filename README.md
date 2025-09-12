@@ -54,22 +54,58 @@ Clients subscribe/update filters by sending JSON:
 ### Prerequisites
 - Node.js 18+
 - pnpm or npm
-- (Optional) NATS server if you want to publish test data locally
+- NATS server (required for real-time features and WebSocket functionality)
 
-### Environment
-Copy and adjust env files as needed:
-```
-packages/backend/.env.example → packages/backend/.env
-```
-Key variable:
-- `NATS_URL` (default `nats://localhost:4222`)
+### Setup
 
-### Run the backend (WebSocket + HTTP)
-```
+1. **Install NATS server** (see detailed instructions in `packages/backend/README.md`):
+   ```bash
+   # macOS
+   brew install nats-io/nats/nats-server
+
+   # Linux - download from https://github.com/nats-io/nats-server/releases
+   # Or use Go: go install github.com/nats-io/nats-server/v2@latest
+   ```
+
+2. **Configure environment**:
+   ```bash
+   cp packages/backend/.env.example packages/backend/.env
+   # Edit .env with your settings
+   ```
+   Key variables:
+   - `NATS_URL` (default `nats://localhost:4222`)
+   - `INFLUXDB_URL`, `API_TOKEN`, `DATABASE` (for data persistence)
+
+### Development Workflow
+
+For a complete development setup, start services in this order (each in a separate terminal):
+
+```bash
+# 1. Start InfluxDB
 cd packages/backend
-npm run ws:alerts
+pnpm run start:influx
+
+# 2. Start NATS server
+pnpm run start:nats
+
+# 3. Start frontend (in dev mode)
+cd packages/frontend
+pnpm run dev
+
+# 4. Start data ingestion
+cd packages/backend
+pnpm run ingestion
+
+# 5. Start analytics
+cd packages/backend
+pnpm run analytics
+
+# 6. Start WebSocket alerts server
+cd packages/backend
+pnpm run ws:alerts
 ```
-Server listens at `http://localhost:3001` and `ws://localhost:3001/ws`.
+
+The WebSocket server listens at `http://localhost:3001` and `ws://localhost:3001/ws`.
 
 ### Run the frontend (TealStreet iterator)
 The TealStreet component is authored in a single file for copy‑paste into TealStreet:
