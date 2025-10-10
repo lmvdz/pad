@@ -1,6 +1,19 @@
 import uWS from 'uWebSockets.js';
 import { alertBus } from '@/realtime/alertBus';
-import { AnomalyAlert } from '@/types';
+import { visualizationBus } from '@/realtime/visualizationBus';
+import { aggregationBus, type AggregatedBar } from '@/realtime/aggregationBus';
+
+const WS_VERBOSE = process.env.DEBUG_VERBOSE === '1' || process.env.WS_DEBUG === '1';
+// Aggregated stats (10s window)
+let __vizStats = { ticks: 0, sent: 0 };
+setInterval(() => {
+  const { ticks, sent } = __vizStats;
+  if (ticks > 0 || sent > 0) {
+    console.log(`[WS] Visualization stats (last 10s): ticks=${ticks}, sent=${sent}`);
+  }
+  __vizStats = { ticks: 0, sent: 0 };
+}, 10_000).unref?.();
+import { AnomalyAlert, ProcessedMarkPriceData } from '@/types';
 import { expandSymbolsForFeed } from '@/realtime/exchangeInfoCache';
 import { connect as natsConnect, StringCodec, NatsConnection, Subscription } from 'nats';
 
@@ -24,6 +37,7 @@ function safeStringify(obj: any): string {
     methods?: Set<string>
     severities?: Set<string>
     channels?: Set<string>
+    aggregationInterval?: string
   }
 
   function getTopMethodRawS(a: any): string | undefined {
@@ -96,21 +110,33 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
         const txt = Buffer.from(message).toString('utf8');
         const msg = JSON.parse(txt);
         if (msg && (msg.type === 'subscribe' || msg.type === 'update_filters')) {
+          console.log(`📊 [Backend] Received ${msg.type} message:`, msg);
           const f = msg.filters || {};
           const symTokens = Array.isArray(f.symbols) ? f.symbols.map((s: any) => String(s || '').trim()).filter(Boolean) : [];
           const expandedSyms = symTokens.length ? expandSymbolsForFeed(symTokens) : [];
-          const cf: ClientFilters = {
+          // Build new filters from payload
+          const newCf: ClientFilters = {
             symbols: expandedSyms.length ? new Set(expandedSyms.map(s => String(s).toUpperCase())) : undefined,
             methods: Array.isArray(f.methods) && f.methods.length ? new Set(f.methods.map((m: any) => String(m || '').toUpperCase())) : undefined,
             severities: Array.isArray(f.severities) && f.severities.length ? new Set(f.severities.map((s: any) => String(s || '').toUpperCase())) : undefined,
-            channels: Array.isArray(f.channels) && f.channels.length ? new Set(f.channels.map((c: any) => String(c || '').toLowerCase())) : new Set(['alerts']) // Default to alerts channel
+            channels: Array.isArray(f.channels) && f.channels.length ? new Set(f.channels.map((c: any) => String(c || '').toLowerCase())) : new Set(['alerts']), // Default to alerts channel
+            aggregationInterval: typeof f.aggregation_interval === 'string' ? f.aggregation_interval : undefined
           };
-          filtersBySocket.set(ws, cf);
+          // Merge channels on update_filters to avoid losing prior subscriptions (e.g., visualization)
+          const prev = filtersBySocket.get(ws) || null;
+          if (msg.type === 'update_filters' && prev?.channels) {
+            const merged = new Set<string>(prev.channels);
+            if (newCf.channels) for (const c of newCf.channels) merged.add(c);
+            newCf.channels = merged;
+            console.log('📊 [Backend] Merged channels with previous set:', Array.from(prev.channels), '+', Array.from(newCf.channels));
+          }
+          console.log(`📊 [Backend] Processed filters:`, newCf);
+          filtersBySocket.set(ws, newCf);
           ws.send(safeStringify({ type: msg.type === 'subscribe' ? 'subscribed' : 'filters_updated', ts: Date.now(), filters: {
-            symbols: cf.symbols ? Array.from(cf.symbols) : [],
-            methods: cf.methods ? Array.from(cf.methods) : [],
-            severities: cf.severities ? Array.from(cf.severities) : [],
-            channels: cf.channels ? Array.from(cf.channels) : ['alerts']
+            symbols: newCf.symbols ? Array.from(newCf.symbols) : [],
+            methods: newCf.methods ? Array.from(newCf.methods) : [],
+            severities: newCf.severities ? Array.from(newCf.severities) : [],
+            channels: newCf.channels ? Array.from(newCf.channels) : ['alerts']
           }}));
         }
       } catch {}
@@ -323,6 +349,53 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
     }
   }) : { stop: () => {} } as any;
 
+  // Broadcast visualization tick data to all sockets with visualization channel subscription
+  const unsubscribeVisualization = (opts.busEnabled ?? true) ? visualizationBus.onTick((tickData: ProcessedMarkPriceData) => {
+    __vizStats.ticks++;
+    const msg = safeStringify(tickData);
+    const baseSet = socketsByPath.get(path);
+    if (WS_VERBOSE) console.log(`📊 [Backend] Broadcasting tick data for ${tickData.symbol} to ${baseSet?.size || 0} connections`);
+    if (baseSet) for (const ws of baseSet) {
+      try {
+        const f = filtersBySocket.get(ws) || null;
+        // Must have visualization channel
+        if (!f || !f.channels || !f.channels.has('visualization')) continue;
+        // If client requested server-side aggregation, do NOT send raw ticks
+        if ((f as any)?.aggregationInterval) continue;
+        if (WS_VERBOSE) console.log(`📊 [Backend] Checking filters for connection:`, f);
+        const matches = matchesFilters(tickData, f, 'visualization');
+        if (WS_VERBOSE) console.log(`📊 [Backend] Filter match result: ${matches} for symbol ${tickData.symbol} on visualization channel`);
+        if (matches) {
+          ws.send(msg);
+          __vizStats.sent++;
+          if (WS_VERBOSE) console.log(`📊 [Backend] Sent tick data to client`);
+        }
+      } catch (e) {
+        console.error('📊 [Backend] Error sending tick data:', e);
+      }
+    }
+  }) : { stop: () => {} } as any;
+
+  // Broadcast aggregated visualization bars to clients that requested server-side aggregation
+  const unsubscribeAggVisualization = (opts.busEnabled ?? true) ? aggregationBus.onAggregate((bar: AggregatedBar) => {
+    const baseSet = socketsByPath.get(path);
+    if (!baseSet) return;
+    for (const ws of baseSet) {
+      try {
+        const f = filtersBySocket.get(ws) || null;
+        // Must have visualization channel
+        if (!f || !f.channels || !f.channels.has('visualization')) continue;
+        // If client requested a specific aggregation interval, enforce it
+        const wantInterval = (f as any).aggregationInterval || undefined;
+        if (wantInterval && wantInterval !== bar.interval) continue;
+        // Reuse symbol filter logic
+        if (!matchesFilters({ symbol: bar.symbol } as any, f, 'visualization')) continue;
+        ws.send(safeStringify(bar));
+        __vizStats.sent++;
+      } catch {}
+    }
+  }) : { stop: () => {} } as any;
+
   // Status endpoint
   app.get('/status', (res) => {
     res.writeStatus('200 OK').end('Alert WS server running');
@@ -340,6 +413,8 @@ export function startAlertWSServer(opts: WSServerOptions = {}) {
   return {
     stop: () => {
       unsubscribe();
+      unsubscribeVisualization();
+      unsubscribeAggVisualization();
       // uWS has no direct stop on App; rely on process manager to terminate
     }
   };

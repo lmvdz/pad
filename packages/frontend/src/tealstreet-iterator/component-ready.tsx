@@ -119,7 +119,7 @@ function normalizeMarketAnomaly(anomaly: any): NormalizedMarketAnomaly {
 function getAnomalyColor(severity: MarketAnomalySeverity): string {
   switch (severity) {
     case 'LOW': return '#52c41a';      // Green
-    case 'MEDIUM': return '#faad14';   // Orange  
+    case 'MEDIUM': return '#faad14';   // Orange
     case 'HIGH': return '#fa8c16';     // Dark Orange
     case 'CRITICAL': return '#f5222d'; // Red
     default: return '#d9d9d9';         // Gray
@@ -252,7 +252,7 @@ function MarketAnomalyCard({ anomaly, compact = false }: MarketAnomalyCardProps)
             </span>
           </div>
         );
-      
+
       case 'MARKET_STRESS':
         return (
           <div style={{ fontSize: compact ? 11 : 12, color: 'rgba(255, 255, 255, 0.7)' }}>
@@ -263,7 +263,7 @@ function MarketAnomalyCard({ anomaly, compact = false }: MarketAnomalyCardProps)
             </span>
           </div>
         );
-      
+
       case 'SECTOR_ANOMALY':
         return (
           <div style={{ fontSize: compact ? 11 : 12 }}>
@@ -280,14 +280,14 @@ function MarketAnomalyCard({ anomaly, compact = false }: MarketAnomalyCardProps)
             </div>
           </div>
         );
-      
+
       default:
         return null;
     }
   };
 
   return (
-    <antd.Card 
+    <antd.Card
       size={compact ? 'small' : 'default'}
       style={cardStyle}
       styles={{ body: { padding: compact ? 12 : 16 } }}
@@ -297,13 +297,13 @@ function MarketAnomalyCard({ anomaly, compact = false }: MarketAnomalyCardProps)
         <h4 style={titleStyle}>{title}</h4>
         <span style={severityStyle}>{anomaly.severity}</span>
       </div>
-      
+
       {description && (
         <p style={descriptionStyle}>{description}</p>
       )}
-      
+
       {renderTypeSpecificInfo()}
-      
+
       <div style={footerStyle}>
         <span>{timeAgo}</span>
         <span>{anomaly.type.replace('_', ' ')}</span>
@@ -312,8 +312,92 @@ function MarketAnomalyCard({ anomaly, compact = false }: MarketAnomalyCardProps)
   );
 }
 
+// Memoized variants to avoid unnecessary re-renders
+const MarketAnomalyCardMemo = React.memo(MarketAnomalyCard, (prev, next) => {
+  const a = prev.anomaly, b = next.anomaly;
+  return (
+    prev.compact === next.compact &&
+    a.id === b.id &&
+    a.severity === b.severity &&
+    a.type === b.type &&
+    a._timeMs === b._timeMs &&
+    // Type-specific fields used in render
+    (a as any).direction === (b as any).direction &&
+    String((a as any).affectedSymbols) === String((b as any).affectedSymbols) &&
+    (a as any).value === (b as any).value &&
+    (a as any).metric === (b as any).metric &&
+    (a as any).performance === (b as any).performance &&
+    (a as any).deviation === (b as any).deviation
+  );
+});
+
+const MarketAnomalyBadgeMemo = React.memo(MarketAnomalyBadge, (prev, next) => {
+  return prev.anomaly.id === next.anomaly.id && prev.anomaly.severity === next.anomaly.severity;
+});
+
+
+// Simple fixed-height virtual list to reduce render cost for large lists
+function VirtualList<T>({
+  items,
+  itemHeight,
+  overscan = 5,
+  renderItem,
+  keyExtractor,
+  className,
+  style
+}: {
+  items: T[];
+  itemHeight: number;
+  overscan?: number;
+  renderItem: (item: T, index: number) => React.ReactNode;
+  keyExtractor: (item: T, index: number) => string | number;
+  className?: string;
+  style?: React.CSSProperties;
+}) {
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = React.useState(0);
+  const [height, setHeight] = React.useState(0);
+
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onScroll = () => setScrollTop(el.scrollTop);
+    el.addEventListener('scroll', onScroll);
+    setHeight(el.clientHeight);
+    const ro = new ResizeObserver(() => setHeight(el.clientHeight));
+    ro.observe(el);
+    return () => { el.removeEventListener('scroll', onScroll); ro.disconnect(); };
+  }, []);
+
+  const total = items.length;
+  const visibleCount = Math.ceil((height || 600) / itemHeight) + overscan * 2;
+  const startIndex = Math.max(0, Math.floor((scrollTop || 0) / itemHeight) - overscan);
+  const endIndex = Math.min(total, startIndex + visibleCount);
+  const offsetY = startIndex * itemHeight;
+
+  return (
+    <div ref={containerRef} className={className} style={{ maxHeight: 600, overflowY: 'auto', ...style }}>
+      <div style={{ height: total * itemHeight, position: 'relative' }}>
+        <div style={{ position: 'absolute', top: offsetY, left: 0, right: 0 }}>
+          {items.slice(startIndex, endIndex).map((item, i) => {
+            const idx = startIndex + i;
+            return (
+              <div key={keyExtractor(item, idx)} style={{ height: itemHeight }}>
+                {renderItem(item, idx)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
 // Compact version for sidebar/header display
 function MarketAnomalyBadge({ anomaly }: { anomaly: NormalizedMarketAnomaly }) {
+
+
   const severityColor = getAnomalyColor(anomaly.severity);
   const icon = getAnomalyIcon(anomaly.type);
 
@@ -355,41 +439,40 @@ function MarketDashboard({ compact = false, maxAnomalies = 50, websocketConnecte
   const [filterSeverity, setFilterSeverity] = React.useState<MarketAnomalySeverity | 'ALL'>('ALL');
   const [filterType, setFilterType] = React.useState<string>('ALL');
 
-  // Subscribe to market channel using the shared WebSocket connection
+  // Ensure a WS connection exists; rely on the main component to manage subscriptions
+  const anomalyQueueRef = React.useRef<NormalizedMarketAnomaly[]>([]);
+  const anomalyFlushTimerRef = React.useRef<number | null>(null);
+
+  const flushAnomalies = React.useCallback(() => {
+    const batch = anomalyQueueRef.current;
+    anomalyQueueRef.current = [];
+    anomalyFlushTimerRef.current = null;
+    if (!batch.length) return;
+    setMarketAnomalies(prev => {
+      const byId = new Map(prev.map(a => [a.id, a] as const));
+      for (const an of batch) if (!byId.has(an.id)) byId.set(an.id, an);
+      const next = Array.from(byId.values());
+      next.sort((a, b) => b._timeMs - a._timeMs);
+      return next.slice(0, maxAnomalies);
+    });
+  }, [setMarketAnomalies, maxAnomalies]);
+
   React.useEffect(() => {
     const ws = padWebsocket.getWebSocket();
     if (!ws || !websocketConnected) return;
 
-    // Subscribe to market channel
-    try {
-      ws.send(JSON.stringify({
-        type: 'subscribe',
-        filters: { channels: ['alerts', 'market'] }
-      }));
-    } catch (e) {
-      console.error('Failed to subscribe to market channel:', e);
-    }
-
     const handleMarketMessage = (event: MessageEvent) => {
       try {
         const message = JSON.parse(event.data);
-
         // Skip control messages
         if (message?.type === 'welcome' || message?.type === 'subscribed') return;
-
-        // Check if it's a market anomaly
+        // Market anomaly types
         if (message.type && ['SYNCHRONIZED_MOVEMENT', 'MARKET_STRESS', 'SECTOR_ANOMALY'].includes(message.type)) {
           const anomaly = normalizeMarketAnomaly(message);
-          setMarketAnomalies(prev => {
-            const existingIds = new Set(prev.map(a => a.id));
-            if (existingIds.has(anomaly.id)) return prev;
-
-            const newAnomalies = [anomaly, ...prev]
-              .sort((a, b) => b._timeMs - a._timeMs)
-              .slice(0, maxAnomalies);
-
-            return newAnomalies;
-          });
+          anomalyQueueRef.current.push(anomaly);
+          if (anomalyFlushTimerRef.current == null) {
+            anomalyFlushTimerRef.current = window.setTimeout(flushAnomalies, 16);
+          }
         }
       } catch (error) {
         console.error('Failed to parse market message:', error);
@@ -398,7 +481,7 @@ function MarketDashboard({ compact = false, maxAnomalies = 50, websocketConnecte
 
     ws.addEventListener('message', handleMarketMessage);
     return () => ws.removeEventListener('message', handleMarketMessage);
-  }, [websocketConnected, maxAnomalies]);
+  }, [websocketConnected, flushAnomalies]);
 
   // Filter anomalies based on selected filters
   const filteredAnomalies = React.useMemo(() => {
@@ -476,7 +559,7 @@ function MarketDashboard({ compact = false, maxAnomalies = 50, websocketConnecte
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             {marketAnomalies.slice(0, 3).map((anomaly: NormalizedMarketAnomaly) => (
-              <MarketAnomalyBadge key={anomaly.id} anomaly={anomaly} />
+              <MarketAnomalyBadgeMemo key={anomaly.id} anomaly={anomaly} />
             ))}
           </div>
         </div>
@@ -484,7 +567,7 @@ function MarketDashboard({ compact = false, maxAnomalies = 50, websocketConnecte
         {marketAnomalies.length > 0 && (
           <div style={{ maxHeight: 200, overflowY: 'auto' }}>
             {marketAnomalies.slice(0, 5).map((anomaly: NormalizedMarketAnomaly) => (
-              <MarketAnomalyCard key={anomaly.id} anomaly={anomaly} compact={true} />
+              <MarketAnomalyCardMemo key={anomaly.id} anomaly={anomaly} compact={true} />
             ))}
           </div>
         )}
@@ -557,22 +640,30 @@ function MarketDashboard({ compact = false, maxAnomalies = 50, websocketConnecte
       )}
 
       {/* Anomalies list */}
-      <div style={{ maxHeight: 600, overflowY: 'auto' }}>
-        {filteredAnomalies.length === 0 ? (
-          <antd.Empty
-            description={
-              <span style={{ color: 'rgba(255, 255, 255, 0.6)' }}>
-                {websocketConnected ? 'No market anomalies detected' : 'Waiting for connection...'}
-              </span>
-            }
-            style={{ padding: '40px 20px' }}
-          />
-        ) : (
-          filteredAnomalies.map((anomaly: NormalizedMarketAnomaly) => (
-            <MarketAnomalyCard key={anomaly.id} anomaly={anomaly} />
-          ))
-        )}
-      </div>
+      {filteredAnomalies.length === 0 ? (
+        <antd.Empty
+          description={
+            <span style={{ color: 'rgba(255, 255, 255, 0.6)' }}>
+              {websocketConnected ? 'No market anomalies detected' : 'Waiting for connection...'}
+            </span>
+          }
+          style={{ padding: '40px 20px' }}
+        />
+      ) : filteredAnomalies.length > 50 ? (
+        <VirtualList
+          items={filteredAnomalies}
+          itemHeight={96}
+          overscan={8}
+          keyExtractor={(a: NormalizedMarketAnomaly) => a.id || a._timeMs}
+          renderItem={(a: NormalizedMarketAnomaly) => (<MarketAnomalyCardMemo anomaly={a} />)}
+        />
+      ) : (
+        <div style={{ maxHeight: 600, overflowY: 'auto' }}>
+          {filteredAnomalies.map((anomaly: NormalizedMarketAnomaly) => (
+            <MarketAnomalyCardMemo key={anomaly.id} anomaly={anomaly} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -884,14 +975,43 @@ const getTealstreetMarkets = () => {
 const Component = () => {
   const [layout, _setLayout] = React.useState<'Glass'>('Glass');
   const [showMarketDashboard, setShowMarketDashboard] = React.useState<boolean>(true);
+  const [showTradeMonitor, setShowTradeMonitor] = React.useState<boolean>(true);
 
-  const [websocketUrl, setWebsocketUrl] = React.useState<string>('127.0.0.1:3001/ws');
+  const [websocketUrl, setWebsocketUrl] = React.useState<string>('127.0.0.1:3000/ws');
   const [wsFullUrl, setWsFullUrl] = React.useState<string>(`${scheme}://${websocketUrl}`);
-  const [httpBaseUrl, setHttpBaseUrl] = React.useState<string>(window.location.protocol + '//127.0.0.1:3001');
+  const [httpBaseUrl, setHttpBaseUrl] = React.useState<string>(window.location.protocol + '//127.0.0.1:3000');
   const [websocketConnected, setWebsocketConnected] = React.useState(false);
   const [websocket, setWebsocket] = React.useState<WebSocket | null>(null);
   const [alerts, setAlerts] = React.useState<NormalizedAlert[]>([]);
   const [marketAnomalies, setMarketAnomalies] = React.useState<NormalizedMarketAnomaly[]>([]);
+
+  // Trade monitor state
+  // const tradeMonitorRef = React.useRef<TradeMonitorRef | null>(null);
+  const [selectedSymbol, setSelectedSymbol] = React.useState<string>('BTCUSDT');
+  const [debugVerbose, setDebugVerbose] = React.useState<boolean>(false);
+  const [vizAggregationInterval, setVizAggregationInterval] = React.useState<string>('1s');
+
+  const [vizTimeWindowMs, setVizTimeWindowMs] = React.useState<number>(60000);
+
+  // Visualization rows configuration: use symbols as rows
+  const [visualizationRows, setVisualizationRows] = React.useState([
+    { id: 'BTCUSDT', name: 'BTCUSDT', enabled: true },
+    { id: 'ETHUSDT', name: 'ETHUSDT', enabled: true },
+    { id: 'BNBUSDT', name: 'BNBUSDT', enabled: true },
+    { id: 'SOLUSDT', name: 'SOLUSDT', enabled: true },
+    { id: 'XRPUSDT', name: 'XRPUSDT', enabled: true },
+    { id: 'ADAUSDT', name: 'ADAUSDT', enabled: true },
+    { id: 'DOGEUSDT', name: 'DOGEUSDT', enabled: true },
+    { id: 'LINKUSDT', name: 'LINKUSDT', enabled: true },
+    { id: 'LTCUSDT', name: 'LTCUSDT', enabled: true },
+    { id: 'MATICUSDT', name: 'MATICUSDT', enabled: false }
+  ]);
+
+  const handleRowToggle = React.useCallback((rowId: string, enabled: boolean) => {
+    setVisualizationRows(prev =>
+      prev.map(row => row.id === rowId ? { ...row, enabled } : row)
+    );
+  }, []);
 
 
 
@@ -1025,17 +1145,30 @@ const Component = () => {
   // Update mark prices periodically with proper cleanup
   React.useEffect(() => {
     const updateMarkPrices = () => {
-      filteredAlerts.forEach(a => {
-        const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid')
-        const currentPrice = getMarketPrice(hyperliquidSymbol)
-        if (currentPrice) {
-          setMarkPrices(prev => ({ ...prev, [hyperliquidSymbol]: currentPrice }))
-        }
-      })
-    }
+      const updates: { [symbol: string]: number } = {};
+      for (let i = 0; i < filteredAlerts.length; i++) {
+        const a = filteredAlerts[i];
+        const hyperliquidSymbol = api.utils.convertSymbol(a.symbol, 'binance', 'hyperliquid');
+        const currentPrice = getMarketPrice(hyperliquidSymbol);
+        if (currentPrice != null) updates[hyperliquidSymbol] = currentPrice;
+      }
 
-    const intervalId = setInterval(updateMarkPrices, 5000)
-    return () => clearInterval(intervalId)
+
+      if (Object.keys(updates).length) {
+        setMarkPrices(prev => {
+          // If no changes, skip state update
+          let changed = false;
+          const next = { ...prev } as { [symbol: string]: number };
+          for (const k in updates) {
+            if (next[k] !== updates[k]) { next[k] = updates[k]; changed = true; }
+          }
+          return changed ? next : prev;
+        });
+      }
+    };
+
+    const intervalId = window.setInterval(updateMarkPrices, 5000);
+    return () => window.clearInterval(intervalId);
   }, [filteredAlerts])
 
   // Track latest received time for backfill
@@ -1053,23 +1186,50 @@ const Component = () => {
       if (expandedTealstreetSymbols.length) qp.set('symbols', expandedTealstreetSymbols.join(','))
     }
     if (selectedMethods.length) qp.set('methods', selectedMethods.join(','))
+
+
     if (selectedSeverities.length) qp.set('severities', selectedSeverities.join(','))
     return qp;
   }, [selectedSymbols, selectedMethods, selectedSeverities, expandedSelectedSymbols, expandedTealstreetSymbols])
 
   const sendWsFilters = React.useCallback((ws: WebSocket | null) => {
     if (!ws) return
+
+    // Include visualization channel if trade monitor is enabled
+    const channels = ['alerts', 'market'];
+    if (showTradeMonitor) {
+      channels.push('visualization');
+    }
+
+    // For visualization, ensure we have at least BTCUSDT symbol
+    let symbolsToUse = selectedSymbols.length ? expandedSelectedSymbols : expandedTealstreetSymbols;
+    if (showTradeMonitor && channels.includes('visualization') && (!symbolsToUse || symbolsToUse.length === 0)) {
+      symbolsToUse = ['BTCUSDT']; // Default to BTCUSDT for visualization
+    }
+
+
     const msg = {
       type: websocket ? 'update_filters' : 'subscribe',
       filters: {
-        symbols: selectedSymbols.length ? expandedSelectedSymbols : expandedTealstreetSymbols,
+        symbols: symbolsToUse,
         methods: selectedMethods,
         severities: selectedSeverities,
-        channels: ['alerts','market']
+        channels,
+        aggregation_interval: vizAggregationInterval
       }
     }
+
+    if (debugVerbose) {
+      console.log('📡 Sending subscription with channels:', channels, 'showTradeMonitor:', showTradeMonitor);
+      console.log('📡 Debug - selectedSymbols:', selectedSymbols);
+      console.log('📡 Debug - expandedSelectedSymbols:', expandedSelectedSymbols);
+      console.log('📡 Debug - expandedTealstreetSymbols:', expandedTealstreetSymbols);
+      console.log('📡 Debug - showTradeMonitor:', showTradeMonitor);
+      console.log('📡 Debug - channels:', channels);
+      console.log('📡 Sending WebSocket subscription:', msg);
+    }
     try { ws.send(JSON.stringify(msg)) } catch { }
-  }, [websocket, selectedSymbols, selectedMethods, selectedSeverities, expandedSelectedSymbols, expandedTealstreetSymbols])
+  }, [websocket, selectedSymbols, selectedMethods, selectedSeverities, expandedSelectedSymbols, expandedTealstreetSymbols, showTradeMonitor, debugVerbose])
 
   const loadHistoryPage = React.useCallback(async (params: URLSearchParams) => {
     try {
@@ -1087,6 +1247,8 @@ const Component = () => {
           .sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0))
           .slice(0, 1000)
       })
+
+
     } catch (error) {
       console.error('Failed to load history page:', error)
     }
@@ -1104,26 +1266,88 @@ const Component = () => {
     setHttpBaseUrl((new URL(full.replace(/^ws/, 'http'))).origin)
   }, [websocketUrl])
 
+  // Batch incoming alert messages to reduce re-renders
+  const alertQueueRef = React.useRef<NormalizedAlert[]>([]);
+  const alertFlushTimerRef = React.useRef<number | null>(null);
+  const flushAlerts = React.useCallback(() => {
+    const batch = alertQueueRef.current;
+    alertQueueRef.current = [];
+    alertFlushTimerRef.current = null;
+    if (!batch.length) return;
+    setAlerts((prev: NormalizedAlert[]) => {
+      const byId = new Map(prev.map(x => [x.id, x] as const));
+      for (const it of batch) if (!byId.has(it.id)) byId.set(it.id, it);
+      const next = Array.from(byId.values());
+      next.sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0));
+      return next.slice(0, 500);
+    });
+  }, []);
+
+
 
   function messageEventListener(this: WebSocket, e: MessageEvent)
     {
       try {
         const msg = JSON.parse(e.data)
+        if (debugVerbose) console.log('📊 Raw WebSocket message received:', msg);
+        if (debugVerbose) console.log('📊 Message type:', msg?.type, 'Event type:', msg?.event_type, 'Symbol:', msg?.symbol);
+
         // Ignore control messages
-        if (msg?.type === 'welcome' || msg?.type === 'subscribed') return
+        if (msg?.type === 'welcome' || msg?.type === 'subscribed') {
+          if (debugVerbose) console.log('📊 Ignoring control message:', msg?.type);
+          return;
+        }
+        // Aggregated visualization bars from backend
+        if (msg?.type === 'viz_aggregate' && msg?.symbol && msg?.interval && msg?.ts_bucket) {
+          if (debugVerbose) console.log('📊 Received aggregated bar:', msg);
+          // if (showTradeMonitor && tradeMonitorRef.current) {
+          //   tradeMonitorRef.current.addAggregatedBar(msg);
+          // }
+          return;
+        }
         // Ignore market-wide anomaly messages (handled by MarketDashboard)
         if (msg?.type && ['SYNCHRONIZED_MOVEMENT','MARKET_STRESS','SECTOR_ANOMALY'].includes(msg.type)) return
+
+        // Handle visualization tick data (ProcessedMarkPriceData)
+        // Check for various possible tick data formats
+        if (msg?.symbol && (msg?.mark_price || msg?.price || msg?.markPrice)) {
+          if (debugVerbose) console.log('📊 Received potential tick data:', msg);
+          // This is tick data for visualization
+          const price = msg.mark_price || msg.price || msg.markPrice;
+          // const tickData: ProcessedMarkPriceData = {
+          //   symbol: msg.symbol,
+          //   event_type: msg.event_type || 'priceUpdate',
+          //   mark_price: Number(price),
+          //   index_price: Number(msg.index_price || msg.indexPrice || price),
+          //   estimated_settle_price: Number(msg.estimated_settle_price || msg.estimatedSettlePrice || price),
+          //   funding_rate: Number(msg.funding_rate || msg.fundingRate || 0),
+          //   next_funding_time: msg.next_funding_time || msg.nextFundingTime || Date.now() + 8 * 60 * 60 * 1000,
+          //   timestamp: new Date(msg.timestamp || msg.time || Date.now())
+          // };
+
+          // if (debugVerbose) console.log('📊 Processed tick data:', tickData);
+          // if (debugVerbose) console.log('📊 TradeMonitor enabled:', showTradeMonitor, 'Selected symbol:', selectedSymbol, 'Tick symbol:', tickData.symbol);
+
+          // Send to trade monitor if it's enabled and matches selected symbol
+          // if (debugVerbose) console.log('📊 TradeMonitor check - enabled:', showTradeMonitor, 'ref:', !!tradeMonitorRef.current);
+          // if (showTradeMonitor && tradeMonitorRef.current && !vizAggregationInterval) {
+          //   if (debugVerbose) console.log('📊 Sending tick to TradeMonitor');
+          //   tradeMonitorRef.current.addTickData(tickData);
+          // } else {
+          //   if (debugVerbose) console.log('📊 NOT sending tick - conditions not met or server aggregation enabled');
+          // }
+          return;
+        }
+
         // Only process alert messages that have a symbol
         if (!msg?.symbol || typeof msg.symbol !== 'string') return
 
         const item = normalizeAlert(msg)
         if (item?._timeMs && item._timeMs > lastTsRef.current) lastTsRef.current = item._timeMs
-        setAlerts((prev: NormalizedAlert[]) => {
-          const seen = new Set(prev.map(x => x.id))
-          if (seen.has(item.id)) return prev
-          const next = [item, ...prev]
-          return next.sort((a, b) => (b._timeMs ?? 0) - (a._timeMs ?? 0)).slice(0, 500)
-        })
+        alertQueueRef.current.push(item)
+        if (alertFlushTimerRef.current == null) {
+          alertFlushTimerRef.current = window.setTimeout(flushAlerts, 16)
+        }
       } catch (error) {
         console.error('Failed to parse WebSocket message:', error)
       }
@@ -1146,10 +1370,20 @@ const Component = () => {
   }
 
   function openEventListener (this: WebSocket) {
+    console.log('🔗 WebSocket connected successfully');
     setWebsocketConnected(true)
     setWebsocket(this)
     setAlerts([])
-    try { sendWsFilters(this) } catch { }
+
+    // Send a simple test subscription for visualization first
+    // Send proper subscription with all channels (alerts, market, visualization)
+    if (debugVerbose) console.log('📡 Sending comprehensive subscription with showTradeMonitor:', showTradeMonitor);
+    try {
+      sendWsFilters(this);
+      if (debugVerbose) console.log('📡 Comprehensive subscription sent successfully');
+    } catch (e) {
+      console.error('Failed to send comprehensive subscription:', e);
+    }
     // initial backfill with applied filters
     loadHistoryPage(buildFilterParams({ limit: 50 }))
   }
@@ -1284,12 +1518,57 @@ const Component = () => {
             >
               Market
             </antd.Button>
+            <antd.Button
+              onClick={() => setShowTradeMonitor(!showTradeMonitor)}
+              icon={<icons.LineChartOutlined />}
+              type={showTradeMonitor ? 'primary' : 'default'}
+            >
+              Live Ticks
+            </antd.Button>
+            <antd.Select
+              value={selectedSymbol}
+              onChange={setSelectedSymbol}
+              style={{ width: 120 }}
+              disabled={!showTradeMonitor}
+            >
+              <antd.Select.Option value="BTCUSDT">BTCUSDT</antd.Select.Option>
+              <antd.Select.Option value="ETHUSDT">ETHUSDT</antd.Select.Option>
+              <antd.Select.Option value="ALL">All Symbols</antd.Select.Option>
+            </antd.Select>
             <antd.Button onClick={() => setFilterOpen(true)} icon={<icons.FilterOutlined />}>Filter</antd.Button>
             <antd.Button onClick={loadMore}>Load older</antd.Button>
           </antd.Space>
         </antd.Layout.Header>
         <antd.Layout.Content style={contentStyle}>
-          <antd.Row style={{ height: 'calc(100% - 30px)' }}>
+          {showTradeMonitor && (
+            <div style={{ marginBottom: '20px' }}>
+              {/* <TradeMonitorControls
+                selectedSymbol={selectedSymbol}
+                onSymbolChange={setSelectedSymbol}
+                showTradeMonitor={showTradeMonitor}
+                onToggleTradeMonitor={setShowTradeMonitor}
+                websocketConnected={websocketConnected}
+                visualizationRows={visualizationRows}
+                onRowToggle={handleRowToggle}
+                debugMode={debugVerbose}
+                onToggleDebug={setDebugVerbose}
+                aggregationInterval={vizAggregationInterval}
+                onAggregationIntervalChange={setVizAggregationInterval}
+                timeWindowMs={vizTimeWindowMs}
+                onTimeWindowChange={setVizTimeWindowMs}
+              /> */}
+              {/* <TradeMonitor
+                ref={tradeMonitorRef}
+                width={Math.max(window.innerWidth, 1200)}
+                height={400}
+                symbols={visualizationRows.filter(r => r.enabled).map(r => r.id)}
+                debug={debugVerbose}
+                aggregationIntervalMs={{'100ms':100,'250ms':250,'500ms':500,'1s':1000,'2s':2000,'5s':5000,'10s':10000,'30s':30000}[vizAggregationInterval] || 1000}
+                timeWindowMs={vizTimeWindowMs}
+              /> */}
+            </div>
+          )}
+          <antd.Row style={{ height: showTradeMonitor ? 'calc(100% - 450px)' : 'calc(100% - 30px)' }}>
             {showMarketDashboard && (
               <antd.Col
                 span={8}
@@ -1312,9 +1591,19 @@ const Component = () => {
               span={showMarketDashboard ? 16 : 24}
               style={{ overflow: 'auto', padding: '0 5em', width: '100%' }}
             >
-              <antd.List className="alert-list">
-                {filteredAlerts.map(a => renderers[layout](a, markPrices, longShortSettings))}
-              </antd.List>
+              {filteredAlerts.length > 50 ? (
+                <VirtualList
+                  items={filteredAlerts}
+                  itemHeight={80}
+                  overscan={8}
+                  keyExtractor={(a: NormalizedAlert) => a.id}
+                  renderItem={(a: NormalizedAlert) => renderers[layout](a, markPrices, longShortSettings)}
+                />
+              ) : (
+                <antd.List className="alert-list">
+                  {filteredAlerts.map(a => renderers[layout](a, markPrices, longShortSettings))}
+                </antd.List>
+              )}
             </antd.Col>
           </antd.Row>
         </antd.Layout.Content>
